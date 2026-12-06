@@ -18,14 +18,13 @@ from ._refit import refit_kernel
 
 IntervalLike = float | np.timedelta64 | datetime.timedelta
 
-ERROR_AT_A_TENTH = 0.001
+ERROR_AT_A_TENTH = 0.005
 """The default exchange rate of error for points, error_per_point = ERROR_AT_A_TENTH / (n / 10) for n input
-points: an RMSE of 0.1% of the range accepted at a tenth of the points (2.8e-6 for an hour of 1 s scans).
-A rate, not a count: simple blocks stop well before n / 10 and complex ones go past (on the report's slow
-process data, 1 h blocks of 1 s scans: 158 points per hour on average, median 78, the most 614). Scaled by
-n, it keeps about as many points per hour in long blocks as in short ones, but fewer per hour at a slower
-sampling rate (an hour of 10 s scans: 0.1-0.6x as many as of 1 s scans). Better: choose
-error_per_point = (the RMSE you'd accept) / (at how many points)."""
+points: an RMSE of 0.5% of the block's scale (1%-trimmed time-weighted mean absolute deviation from
+the median) accepted at a tenth of the points (1.4e-5 for an hour of 1 s scans). A rate, not a
+count: simple blocks stop well before n / 10 and complex ones go past. Scaled by n, it keeps about
+as many points per hour in long blocks as in short ones, but fewer per hour at a slower sampling
+rate. Better: choose error_per_point = (the relative RMSE you'd accept) / (at how many points)."""
 
 
 def default_error_per_point(n: int) -> float:
@@ -48,7 +47,7 @@ class Pruned:
     maximum points and the points around gaps keep their samples)."""
     noise: float
     """The input's white-noise σ, estimated (value units): the rmse pass's noise floor; 0 on irregular
-    times (fewer than 90% of the intervals one scan, as in an archive)."""
+    archives without a scan cadence."""
     rmse: float
     """The time-weighted RMSE of the kept points' lines against the input's, in value units."""
     max_error: float
@@ -76,8 +75,9 @@ class Ranking:
     k - len(required) last removed; a smaller set is always a subset of a larger one.
 
     Errors here are time-weighted RMSE of the kept points' lines against the input's, relative to the
-    range of the finite values (max - min), as the error_per_point rule reads them:
-    `relative_rmse(k)`, `relative_error(keep)`. prune() reports them in value units.
+    block's scale (1%-trimmed time-weighted mean absolute deviation from the median), as the
+    error_per_point rule reads them: `relative_rmse(k)`, `relative_error(keep)`. prune() reports them
+    in value units.
     """
 
     n: int
@@ -90,18 +90,19 @@ class Ranking:
     _removed: np.ndarray = field(repr=False)
     _sq_error: np.ndarray = field(repr=False)  # [r]: relative mean squared error after r removals
     _tau: np.ndarray = field(repr=False)  # empty when no removal costs anything
-    _y: np.ndarray = field(repr=False)  # relative to the range; non-finite values as they are
+    _y: np.ndarray = field(repr=False)  # centered and divided by the block's scale; non-finite as is
     _live: np.ndarray = field(repr=False)  # the keepable points' indices into the input
-    _span: float = field(repr=False)
-    _noise: float = field(default=0.0, repr=False)  # the white-noise σ, relative to the range
+    _span: float = field(repr=False)  # the block's normalization scale (trim_aad_1%)
+    _noise: float = field(default=0.0, repr=False)  # the white-noise σ, relative to _span
     _size: int = field(default=0, repr=False)  # the input's length, for the default error_per_point
+    _offset: float = field(default=0.0, repr=False)  # origin subtracted before dividing by _span
 
     @property
     def noise(self) -> float:
         """The input's white-noise σ, estimated in value units by signewton.codec's shared Rust noise
         estimator (12th-order differences with whiteness gating on regular cadences; 2nd divided
-        differences with a 90% single-scan cadence gate on irregular times; 0 for short series
-        under 128 points or irregular archives without a cadence; see _noise.py)."""
+        differences with exact-median cadence and whiteness gating on irregular times; 0 for short
+        series under 128 points or irregular archives without a cadence; see _noise.py)."""
         return self._noise * self._span
 
     @property
@@ -172,7 +173,8 @@ class Ranking:
 
     def errors(self, keep: npt.ArrayLike, values: np.ndarray | None = None) -> tuple[float, float]:
         """(time-weighted RMSE, largest deviation of any point) of the kept points' lines, at `values`
-        (from refit()) or their samples, relative to the range."""
+        (from refit()) or their samples, relative to the block's scale (1%-trimmed time-weighted
+        mean absolute deviation from the median)."""
         local = self._local(keep)
         if not len(self._tau):
             return 0.0, 0.0
@@ -191,8 +193,9 @@ class Ranking:
         return np.asarray(self._live[keep]), rmse_met
 
     def refit(self, keep: npt.ArrayLike) -> np.ndarray:
-        """Values (relative to the range, from the minimum) at the kept points whose lines fit the
-        input best in time-weighted L2, the required points keeping their samples. O(n)."""
+        """Values (centered at the block's median, relative to the block's scale) at the kept points
+        whose lines fit the input best in time-weighted L2, the required points keeping their samples.
+        O(n)."""
         local = self._local(keep)
         if not len(self._tau):
             return np.asarray(self._y[local])
@@ -341,6 +344,48 @@ def _interval_points(t: np.ndarray, x: np.ndarray, live: np.ndarray, interval: I
     return np.concatenate(out)
 
 
+def _trim_aad_scale(tau_live: np.ndarray, x_live: np.ndarray, fallback_span: float) -> tuple[float, float]:
+    """Return (median, scale) for finite values in x_live using trapezoidal time weights on finite
+    segments.
+
+    scale is the 1%-trimmed time-weighted mean absolute deviation from the weighted median:
+    (1 / 0.98) * integral_{0.01}^{0.99} |Q(u) - med| du. Falls back to untrimmed time-weighted AAD
+    when the trimmed integral is 0 (e.g. a flat signal with a brief pulse < 1% of the duration), and
+    finally to fallback_span if all non-median values have zero time weight.
+    """
+    fin = np.isfinite(x_live)
+    w = np.zeros(len(x_live), dtype=np.float64)
+    both = fin[:-1] & fin[1:]
+    if both.any():
+        half_dt = 0.5 * np.where(both, np.diff(tau_live), 0.0)
+        w[:-1] += half_dt
+        w[1:] += half_dt
+    xf = x_live[fin]
+    wf = w[fin]
+    w_sum = float(wf.sum())
+    if not (w_sum > 0.0):
+        wf = np.ones(len(xf), dtype=np.float64)
+        w_sum = float(len(xf))
+    order = np.argsort(xf, kind="mergesort")
+    xs = xf[order]
+    ws = wf[order] / w_sum
+    cw = np.cumsum(ws)
+    cw[-1] = 1.0
+    med = float(xs[int(np.searchsorted(cw, 0.5, side="left"))])
+    u_lo = np.empty_like(cw)
+    u_lo[0] = 0.0
+    u_lo[1:] = cw[:-1]
+    ov = np.maximum(0.0, np.minimum(cw, 0.99) - np.maximum(u_lo, 0.01))
+    abs_dev = np.abs(xs - med)
+    trim_aad = float(np.dot(ov, abs_dev)) / 0.98
+    if trim_aad > 0.0:
+        return med, trim_aad
+    aad = float(np.dot(ws, abs_dev))
+    if aad > 0.0:
+        return med, aad
+    return med, float(fallback_span)
+
+
 def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals: IntervalLike | None = None) -> Ranking:
     """Rank the points (times[i], values[i]) of a series read as straight lines between them.
 
@@ -412,8 +457,9 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
             0.0,
             _size=n,
         )
-    y = (x[live] - lo) / (hi - lo)
     t = (tau[live] - tau[live[0]]) / duration
+    med, scale = _trim_aad_scale(t, x[live], hi - lo)
+    y = (x[live] - med) / scale
     order, delta = rank_kernel(t, y if every else np.where(np.isfinite(y), y, 0.0), ~req)
     return Ranking(
         m,
@@ -425,9 +471,10 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
         t,
         y,
         live,
-        float(hi - lo),
-        noise(tau, (x - lo) / (hi - lo)),
+        scale,
+        noise(times, tau, (x - med) / scale),
         n,
+        med,
     )
 
 
@@ -449,21 +496,23 @@ def prune(
     line strays further than max_error from the input.
 
     error_per_point: the rmse pass keeps the first count where the time-weighted RMSE left, relative to
-        the block's range (max - min), falls below this many times the points added: an exchange rate,
-        best chosen as (the RMSE you'd accept) / (at how many points), e.g. 0.002 / 360 for 0.2% at
-        360 points. A rate, not a count: a simple block stops sooner, a complex one goes on (cap it
-        with max_points). 0 keeps every point (with max_points: the best max_points); inf none beyond
-        the required ones (with max_error: the max_error pass alone). None (the default):
-        ERROR_AT_A_TENTH / (len(values) / 10), 0.1% of the range at a tenth of the points; scaled by
-        the length, it keeps about the same density in long blocks as in short ones, but fewer points
-        per hour at a slower sampling rate.
+        the block's scale (1%-trimmed time-weighted mean absolute deviation from the median), falls
+        below this many times the points added: an exchange rate, best chosen as (the relative RMSE
+        you'd accept) / (at how many points), e.g. 0.01 / 360 for 1% of scale at 360 points. A rate,
+        not a count: a simple block stops sooner, a complex one goes on (cap it with max_points). 0
+        keeps every point (with max_points: the best max_points); inf none beyond the required ones
+        (with max_error: the max_error pass alone). None (the default):
+        ERROR_AT_A_TENTH / (len(values) / 10), 0.5% of the block's scale at a tenth of the points;
+        scaled by the length, it keeps about the same density in long blocks as in short ones, but
+        fewer points per hour at a slower sampling rate.
     noise_floor: the rmse pass reads its RMSE above the input's white noise, √(rmse² - σ²) with σ
         estimated by signewton.codec's shared noise-floor estimator (`noise` of the result), so it
         doesn't keep points that only trace the noise: a quiet block of noise keeps about a tenth as
         many. Smooth and quantized signals hardly change (σ is about 0). Only on raw scans: σ is 0
-        (no floor) unless at least 90% of the intervals are one scan, so a swinging-door or deadband
-        archive, whose points look like noise but aren't, is left alone; pass False for an archive
-        on a regular grid (an interpolated or resampled one) or other already-compressed input. Narrow spikes on the noise
+        (no floor) unless intervals follow a scan cadence (at least 90% one-scan intervals, or
+        symmetric clock jitter up to ~50%), so a swinging-door or deadband archive, whose points
+        look like noise but aren't, is left alone; pass False for an archive on a regular grid (an
+        interpolated or resampled one) or other already-compressed input. Narrow spikes on the noise
         are cheap in a time-weighted RMSE either way: max_error (a few σ) keeps them.
     max_points: a hard cap on the points kept (at least 4: the first, last, minimum and maximum).
     max_error: no input point strays further than this, in value units, from the kept lines: each line
@@ -515,7 +564,7 @@ def prune(
             fixed[r._required] = True
             c = refit_kernel(r._tau, r._y, keep, fixed)
             free = ~fixed[keep]
-            out[free] = np.min(x[np.isfinite(x)]) + c[free] * r._span
+            out[free] = r._offset + c[free] * r._span
         sq, worst = errors_kernel(r._tau, r._y, keep, c)
         rmse, worst = np.sqrt(sq) * r._span, worst * r._span
     max_error_met = max_error is None or worst <= max_error * (1 + 1e-12)

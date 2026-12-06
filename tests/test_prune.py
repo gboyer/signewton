@@ -68,11 +68,11 @@ def index(t, p):
 def test_rmse_matches_brute_force(seed):
     t, x = series(seed)
     r = rank(t, x)
-    span = x.max() - x.min()
+    scale = r._span
     for k in (r.min_points, 5, 20, 50, 200, 399, 400):
         keep = r.top(k)
         assert len(keep) == k
-        want = np.sqrt(exact_mse(t - t[0], x, keep)) / span
+        want = np.sqrt(exact_mse(t - t[0], x, keep)) / scale
         assert r.relative_rmse(k) == pytest.approx(want, rel=1e-9, abs=1e-12)
     curve = r.relative_rmse()
     assert np.isnan(curve[: r.min_points]).all() and curve[400] == 0
@@ -117,7 +117,7 @@ def test_repeated_times_and_degenerate_inputs():
     r = rank(t, x)
     for k in range(r.min_points, 8):
         assert r.relative_rmse(k) == pytest.approx(
-            np.sqrt(exact_mse(t, x, r.top(k))) / 5, abs=1e-12
+            np.sqrt(exact_mse(t, x, r.top(k))) / r._span, abs=1e-12
         )
     for t, x in [
         ([], []),
@@ -143,7 +143,7 @@ def test_repeated_times_and_degenerate_inputs():
 def test_refine_lowers_error_and_keeps_required(seed):
     t, x = series(seed)
     r = rank(t, x)
-    span = x.max() - x.min()
+    scale = r._span
     for k in (10, 40, 120):
         keep = r.top(k)
         better = r.refine(keep)
@@ -157,7 +157,7 @@ def test_refine_lowers_error_and_keeps_required(seed):
         )
         assert r.relative_error(better) <= r.relative_error(keep) + 1e-12
         assert r.relative_error(better) == pytest.approx(
-            np.sqrt(exact_mse(t - t[0], x, better)) / span, rel=1e-9
+            np.sqrt(exact_mse(t - t[0], x, better)) / scale, rel=1e-9
         )
     assert np.array_equal(
         index(t, signewton.prune.prune(t, x)), r.refine(r.top(r.count()))
@@ -169,7 +169,7 @@ def test_error_per_point():
     t = t[0] + np.arange(len(t)) * 1_000_000_000  # regular scans: a noise floor
     r = rank(t, x)
     raw = r.relative_rmse()
-    sigma = r.noise / (x.max() - x.min())
+    sigma = r.noise / r._span
     assert sigma > 0  # a random walk's unit steps read as a little noise
     for floor, e in ((True, np.sqrt(np.maximum(raw**2 - sigma**2, 0))), (False, raw)):
         for theta in (1e-4, 1e-3, 1e-2):
@@ -223,20 +223,20 @@ def test_prune_reports_its_errors(seed):
 
 
 def test_default_error_per_point():
-    """None: 0.1% of the range at a tenth of the input's points."""
+    """None: 0.5% of the block's scale at a tenth of the input's points."""
     t, x = series(4)
     r = rank(t, x)
-    assert signewton.prune._api.default_error_per_point(400) == pytest.approx(
-        0.001 / 40
-    )
-    assert r.count() == r.count(error_per_point=0.001 / 40)
+    expected = signewton.prune.ERROR_AT_A_TENTH / 40
+    assert signewton.prune.ERROR_AT_A_TENTH == 0.005
+    assert signewton.prune._api.default_error_per_point(400) == pytest.approx(expected)
+    assert r.count() == r.count(error_per_point=expected)
     assert np.array_equal(
         signewton.prune.prune(t, x).times,
-        signewton.prune.prune(t, x, error_per_point=0.001 / 40).times,
+        signewton.prune.prune(t, x, error_per_point=expected).times,
     )
     gap = x.copy()
     gap[50:60] = np.nan  # the input's length, not the keepable points'
-    assert rank(t, gap).count() == rank(t, gap).count(error_per_point=0.001 / 40)
+    assert rank(t, gap).count() == rank(t, gap).count(error_per_point=expected)
 
 
 @pytest.mark.filterwarnings("ignore:.*below the noise")  # a random walk's unit steps
@@ -444,22 +444,24 @@ def test_no_noise_floor_without_a_cadence():
             keep.append(i)
     keep = np.array(keep)
     assert rank(t, x).noise > 0 and rank(t[keep], x[keep]).noise == 0.0
-    heavy = np.cumsum(
-        rng.uniform(0.2, 1.8, 3600)
-    )  # most intervals not one scan: no floor either
+    # Poisson / exponential arrivals have no periodic cadence: no floor
+    poisson = np.cumsum(rng.exponential(1.0, 3600))
     noisy = rng.normal(0, 1, 3600)
-    assert rank(heavy, noisy).noise == 0.0
+    assert rank(poisson, noisy).noise == 0.0
     assert np.array_equal(
-        signewton.prune.prune(heavy, noisy).times,
-        signewton.prune.prune(heavy, noisy, noise_floor=False).times,
+        signewton.prune.prune(poisson, noisy).times,
+        signewton.prune.prune(poisson, noisy, noise_floor=False).times,
     )
+    # Symmetric clock jitter (Uniform(0.2, 1.8), std ~46%) DOES keep a valid noise floor
+    sym_jitter = np.cumsum(rng.uniform(0.2, 1.8, 3600))
+    assert rank(sym_jitter, noisy).noise == pytest.approx(1.0, rel=0.1)
 
 
 def test_noise_floor():
     rng = np.random.default_rng(11)
     t = np.arange(3600.0)
     quiet = 50 + rng.normal(0, 2, 3600)
-    theta = 0.0015  # a coarse rate: at the default, without the floor, the noise keeps most of the points
+    theta = 0.0075  # a coarse rate (scale-normalized): at the default, without the floor, the noise keeps most points
     on, off = (
         signewton.prune.prune(t, quiet, theta),
         signewton.prune.prune(t, quiet, theta, noise_floor=False),
@@ -842,7 +844,9 @@ def test_max_error_pass_with_repeated_times():
     for tol in (0.1, 0.5, 1.5):
         keep, _ = r.select(error_per_point=np.inf, max_error=tol)
         worst = r.errors(keep)[1]
-        assert worst * 4 <= tol + 1e-12 and max_deviation(t, x, keep) <= tol + 1e-12
+        assert (
+            worst * r._span <= tol + 1e-12 and max_deviation(t, x, keep) <= tol + 1e-12
+        )
 
 
 def test_a_gap_at_the_start_next_to_the_maximum():
@@ -856,3 +860,120 @@ def test_a_gap_at_the_start_next_to_the_maximum():
     assert r.gaps == 0 and set(r.required) == {0, 1, 19, int(np.nanargmin(x))}
     p = signewton.prune.prune(t, x)
     assert np.isnan(p.values[0]) and np.isfinite(p.rmse) and np.isfinite(p.max_error)
+
+
+# trim_aad_1% scale normalization and irregular-timestamp noise regularity
+
+
+def test_trim_aad_scale_properties_and_dropout_resilience():
+    rng = np.random.default_rng(123)
+    n = 3600
+    t = np.arange(n, dtype=np.float64)
+
+    # 1. Dropout resilience: furnace-like signal (~2115 °F) with a single dropout to 0 °F
+    clean = 2115.0 + 2.0 * np.sin(2 * np.pi * t / 1800.0) + rng.normal(0, 0.15, n)
+    dropout = clean.copy()
+    dropout[1200] = 0.0
+    r_clean = rank(t, clean)
+    r_drop = rank(t, dropout)
+    # 1%-trimmed AAD is nearly unaffected by a single-point dropout
+    assert r_drop._span == pytest.approx(r_clean._span, rel=0.01)
+    p_clean = signewton.prune.prune(t, clean)
+    p_drop = signewton.prune.prune(t, dropout)
+    # RMSE stays closely matched instead of collapsing by >10x as with block-range scaling
+    assert p_drop.rmse == pytest.approx(p_clean.rmse, rel=0.10)
+    # On a clean (noiseless) furnace curve, dropout only adds the points needed for the glitch
+    clean_nf = 2115.0 + 2.0 * np.sin(2 * np.pi * t / 1800.0)
+    drop_nf = clean_nf.copy()
+    drop_nf[1200] = 0.0
+    assert (
+        abs(
+            len(signewton.prune.prune(t, drop_nf))
+            - len(signewton.prune.prune(t, clean_nf))
+        )
+        < 10
+    )
+
+    # 2. Fallback when trim_aad == 0 (flat signal with a brief <1% pulse)
+    pulse = np.zeros(n, dtype=np.float64)
+    pulse[500:505] = (
+        10.0  # 5/3600 < 0.15% of duration -> 1% trim removes the entire pulse
+    )
+    r_pulse = rank(t, pulse)
+    assert r_pulse._span > 0.0
+    assert np.isfinite(r_pulse.relative_rmse(r_pulse.min_points))
+    p_pulse = signewton.prune.prune(t, pulse)
+    assert p_pulse.rmse == pytest.approx(0.0, abs=1e-12)
+    assert p_pulse.max_error == pytest.approx(0.0, abs=1e-12)
+
+    # 3. Exact time-weighting on irregular timestamps: a dense burst at one value does not dominate
+    t_reg = np.linspace(0.0, 100.0, 101)
+    x_reg = np.where(t_reg < 50.0, 0.0, 10.0)
+    # Add 500 extra points packed inside [0.0, 0.1] all at value 0.0
+    t_burst = np.concatenate([np.linspace(0.0, 0.1, 500, endpoint=False), t_reg[1:]])
+    x_burst = np.where(t_burst < 50.0, 0.0, 10.0)
+    assert rank(t_burst, x_burst)._span == pytest.approx(
+        rank(t_reg, x_reg)._span, rel=0.02
+    )
+
+    # 4. refit=True accuracy on large-offset signal with dropout
+    t_small = np.arange(200.0)
+    x_off = 1e8 + 5.0 * np.sin(t_small / 15.0)
+    x_off[80] = 0.0
+    p_refit = signewton.prune.prune(t_small, x_off, refit=True)
+    keep = np.searchsorted(t_small, p_refit.times)
+    pinned = rank(t_small, x_off).required
+    assert p_refit.values == pytest.approx(
+        refit_oracle(t_small, x_off, keep, pinned), rel=1e-8, abs=1e-6
+    )
+    assert p_refit.rmse == pytest.approx(
+        np.sqrt(exact_mse(t_small, x_off, keep, p_refit.values)), rel=1e-8
+    )
+
+
+def test_noise_regularity_dispatch_float_int_datetime_uint64():
+    import signewton_rs
+
+    rng = np.random.default_rng(77)
+    n = 2000
+
+    # 1. Unix-epoch float64 100 Hz regular takes regular 12th-diff path (matches int64)
+    x_noisy = 10.0 * np.sin(2 * np.pi * np.arange(n) / 25.0) + rng.normal(0, 0.5, n)
+    t_int = np.arange(n, dtype=np.int64)
+    t_epoch_100hz = 1.7e9 + np.arange(n, dtype=np.float64) * 0.01
+    assert rank(t_epoch_100hz, x_noisy).noise == pytest.approx(
+        rank(t_int, x_noisy).noise, rel=1e-12
+    )
+
+    # 2. 0.05% jittered clean ramp/sine is routed to divided differences (NOT regular) and rejected
+    # (regular 12th-diff would falsely report ~0.03 noise on the ramp; divided-diff sees only ~1e-11 tick rounding)
+    t_jit_small = np.cumsum(1.0 + rng.uniform(-5e-4, 5e-4, n))
+    clean_ramp = 100.0 * t_jit_small
+    clean_sine = np.sin(2 * np.pi * 0.05 * t_jit_small)
+    assert rank(t_jit_small, clean_ramp).noise < 1e-8
+    assert rank(t_jit_small, clean_sine).noise == 0.0
+
+    # 3. Exact int64 & datetime64[ns] (including pre-1970 negative timestamps) match codec bit-for-bit
+    t_neg_dt = (np.arange(-1000, n - 1000, dtype=np.int64) * 1_000_000_000).view(
+        "datetime64[ns]"
+    )
+    sigma_codec, rho_codec = signewton_rs.estimate_noise(x_noisy)
+    assert rho_codec > signewton_rs.NOISE_GATE
+    assert rank(t_neg_dt, x_noisy).noise == pytest.approx(sigma_codec, rel=1e-12)
+
+    # Irregular int64 ticks match signewton_rs.estimate_noise directly
+    t_irreg_int = np.cumsum(rng.integers(700, 1301, n, dtype=np.int64))
+    t_irreg_int -= t_irreg_int[0]
+    x_white = rng.normal(0, 2.0, n)
+    sigma_irreg, rho_irreg = signewton_rs.estimate_noise(x_white, t_irreg_int)
+    assert rho_irreg > signewton_rs.NOISE_GATE
+    assert rank(t_irreg_int, x_white).noise == pytest.approx(sigma_irreg, rel=1e-12)
+
+    # 4. uint64 wide span (>= 1 << 62) falls back cleanly without overflow
+    step_wide = np.uint64(1 << 52)  # 2000 * 2^52 > 2^62
+    t_u64_reg = np.arange(n, dtype=np.uint64) * step_wide
+    assert rank(t_u64_reg, x_white).noise == pytest.approx(2.0, rel=0.1)
+    jitter_u64 = rng.integers(0, 1 << 50, n, dtype=np.uint64)
+    t_u64_irreg = t_u64_reg + jitter_u64
+    t_u64_irreg.sort()
+    assert rank(t_u64_irreg, x_white).noise == pytest.approx(2.0, rel=0.12)

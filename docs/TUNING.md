@@ -225,7 +225,10 @@ true noise σ, against the input and against the same signal generated without n
   (within 0.2%). f = 0.5 costs under 1%, f = 1 costs 2.5–4%. Recommended range 0.1–0.5, default
   0.25 (indistinguishable from exact against the clean signal), to be tuned on your data.
 - **Irregular times: only blocks with a cadence, on consecutive scans** (ENCODER §5.2). A block
-  gets the floor only if at least 90% of its intervals are one scan. A swinging-door archive keeps
+  gets the floor if at least 90% of its intervals are one scan (0.5×–1.5× the exact median
+  interval), or under symmetric clock jitter up to ~50% (≥ 60% in the one-scan window, symmetric
+  tails `|R - L| < 0.08`, `R < 0.22`, and `< 1.5%` beyond 2.5× median), gated by exact per-pair
+  lag-1/lag-2 whiteness and lags 4..=7 decay. A swinging-door archive keeps
   only the points a straight line can't predict, so its sparse points look like white noise to the
   gate: measured on them, σ came out 4× the sensor's. On the simulated archives of
   [sdt.html](https://gboyer.github.io/signewton/report/sdt.html):

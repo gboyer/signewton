@@ -84,19 +84,19 @@ def describe(name):
 # name -> (k(r, param, hours), parameter label, lo, hi, description); a parameter that lowers the count as it rises
 RULES = {
     "count": (lambda r, K, h, b=BUDGET: R.count(r, K * h), "K", None, None, "K points per hour"),
-    "tolerance": (lambda r, eps, h, b=BUDGET: R.rmse(r, eps), "ε", 1e-6, 0.5, "fewest points within RMSE ε"),
-    "balance": (lambda r, eps, h, b=BUDGET: R.geomean(r, b * h, eps), "ε", 1e-6, 0.5,
+    "tolerance": (lambda r, eps, h, b=BUDGET: R.rmse(r, eps), "ε", 1e-6, 5.0, "fewest points within RMSE ε"),
+    "balance": (lambda r, eps, h, b=BUDGET: R.geomean(r, b * h, eps), "ε", 1e-6, 5.0,
                 "√(K·k_ε), K = the budget per hour: the geometric mean of the two"),
-    "marginal": (lambda r, lam, h, b=BUDGET: R.marginal(r, lam), "λ", 1e-14, 1e-1, "minimise e² + λk"),
-    "marginal (RMSE)": (lambda r, lam, h, b=BUDGET: R.marginal_rmse(r, lam), "λ", 1e-9, 1.0,
+    "marginal": (lambda r, lam, h, b=BUDGET: R.marginal(r, lam), "λ", 1e-14, 1.0, "minimise e² + λk"),
+    "marginal (RMSE)": (lambda r, lam, h, b=BUDGET: R.marginal_rmse(r, lam), "λ", 1e-9, 5.0,
                         "minimise e + λk: the least mean RMSE for the total"),
-    "amortized": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h), "θ", 1e-9, 1.0,
+    "amortized": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h), "θ", 1e-9, 5.0,
                   "first k with √(e² − σ²) / (points added) < θ / hours, σ the block's noise (the default)"),
-    "amortized, no floor": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h, False), "θ", 1e-9, 1.0,
+    "amortized, no floor": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h, False), "θ", 1e-9, 5.0,
                             "first k with e / (points added) < θ / hours"),
-    "tolerance+noise": (lambda r, eps, h, b=BUDGET: R.rmse_noisy(r, eps), "ε", 1e-6, 0.5,
+    "tolerance+noise": (lambda r, eps, h, b=BUDGET: R.rmse_noisy(r, eps), "ε", 1e-6, 5.0,
                         "tolerance, ε raised to the noise σ"),
-    "balance+noise": (lambda r, eps, h, b=BUDGET: R.geomean_noisy(r, b * h, eps), "ε", 1e-6, 0.5,
+    "balance+noise": (lambda r, eps, h, b=BUDGET: R.geomean_noisy(r, b * h, eps), "ε", 1e-6, 5.0,
                       "balance, ε raised to the noise σ"),
     "knee": (lambda r, a, h, b=BUDGET: R.knee(r, a), "α", None, None,
              f"first k where 2k points don't improve e by 2^α (α = {KNEE_ALPHA}, not calibrated)"),
@@ -170,7 +170,7 @@ def plot_sweep(sw):
     rules = [rule for rule in RULES if rule != "knee"]
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.6), layout="constrained")
     for ax, key, title in zip(axes, ("mean", "median", "maxk"),
-                              ("mean RMSE / range", "median RMSE / range", "most points in one block")):
+                              ("mean RMSE / scale", "median RMSE / scale", "most points in one block")):
         for j, rule in enumerate(rules):
             ax.loglog(SWEEP_BUDGETS, [sw[b, rule][key] for b in SWEEP_BUDGETS], marker="o", ms=4, lw=1.5,
                       color=C[j % len(C)], ls="-" if j < len(C) else "--", label=rule)
@@ -243,15 +243,16 @@ def invariance(params):
     return rate, length
 
 
-# what errors are relative to: name -> scale(x finite values, signal) in the values' units
+# what errors are relative to: name -> scale(item, x finite values, signal) in the values' units
 SCALES = {
-    "range": lambda f, name: f.max() - f.min(),
-    "√(range·max|x|)": lambda f, name: np.sqrt((f.max() - f.min()) * np.abs(f).max()),
-    "max|x|": lambda f, name: np.abs(f).max(),
-    "span (known)": lambda f, name: SPAN[name],
+    "1%-trimmed MAD": lambda it, f, name: it["r"]._span,
+    "range": lambda it, f, name: float(f.max() - f.min()),
+    "stdev": lambda it, f, name: float(np.std(f)),
+    "max|x|": lambda it, f, name: float(np.abs(f).max()),
+    "span (known)": lambda it, f, name: SPAN[name],
 }
 SPAN = {}  # each signal's range over all its days (the furnace's for the furnace with dropouts): a known span
-SCALE_RULES = {  # name -> k(r, param, factor = scale / range, hours)
+SCALE_RULES = {  # name -> k(r, param, factor = scale / r._span, hours)
     "tolerance": lambda r, p, f, h: R.rmse(r, p * f),
     "balance": lambda r, p, f, h: R.geomean(r, BUDGET * h, p * f),
     "amortized": lambda r, p, f, h: r.count(error_per_point=p * f / h),
@@ -259,7 +260,7 @@ SCALE_RULES = {  # name -> k(r, param, factor = scale / range, hours)
 
 
 def scale_corpus(hours=1):
-    """Blocks of the main and the offset signals, with each scale over the block's range."""
+    """Blocks of the main and the offset signals, with each scale over the block's default scale."""
     names = SIGNALS + OFFSET
     if not SPAN:
         for name in names:
@@ -269,7 +270,8 @@ def scale_corpus(hours=1):
     for it in items:
         f = it["x"][np.isfinite(it["x"])]
         it["range"] = float(f.max() - f.min())
-        it["f"] = {sc: fn(f, it["name"]) / it["range"] if it["range"] > 0 else 1.0 for sc, fn in SCALES.items()}
+        base_scale = it["r"]._span
+        it["f"] = {sc: fn(it, f, it["name"]) / base_scale if base_scale > 0 else 1.0 for sc, fn in SCALES.items()}
     return items
 
 
@@ -277,7 +279,7 @@ def abs_error(it, keep):
     """RMSE in the values' units; for the furnace with dropouts, over the samples that aren't dropouts (a dropout
     is meant to be kept as a glitch, not traced)."""
     if it["name"] != "furnace-dropout":
-        return it["r"].relative_error(keep) * it["range"]
+        return it["r"].relative_error(keep) * it["r"]._span
     t = (it["t"] - it["t"][0]).astype(float)
     d = np.interp(t, t[keep], it["x"][keep]) - it["x"]
     return float(np.sqrt(np.mean(d[it["x"] != 0] ** 2)))
@@ -330,16 +332,20 @@ def plot_scales(items, study):
     day0 = [it for it in items if it["name"] in OFFSET and it["day"] == 0 and shows(it)]
     picks = [next(it for it in day0 if it["name"] == name) for name in OFFSET]
     fig, axes = plt.subplots(3, 2, figsize=(12, 7.0), layout="constrained")
-    scale_labels = {"range": "normalized by block range (default)", "max|x|": "normalized by max|x|"}
+    scale_labels = {
+        "1%-trimmed MAD": "1%-trimmed MAD (default)",
+        "range": "block range",
+        "max|x|": "max|x|",
+    }
     for ax, it in zip(axes.T.ravel(), picks):
         t, x, r = it["t"], it["x"], it["r"]
         minutes = (t - t[0]) / 6e10
         ax.plot(minutes, x, color=SCANS, lw=0.6, label="1 s scans")
         counts = {}
-        for j, sc in enumerate(("range", "max|x|")):
+        for j, sc in enumerate(("1%-trimmed MAD", "range", "max|x|")):
             d = study["amortized", sc]
             keep = r.refine(r.top(d["k_of"](r, d["p"], it["f"][sc], 1)), PASSES)
-            ax.plot(minutes[keep], x[keep], "-o", color=C[j], lw=1.2, ms=3, label=scale_labels[sc])
+            ax.plot(minutes[keep], x[keep], "-o", color=C[j], lw=1.1, ms=2.6, label=scale_labels[sc])
             counts[sc] = len(keep)
         off = ""
         if it["name"] == "furnace-dropout":
@@ -347,9 +353,9 @@ def plot_scales(items, study):
             ax.set_ylim(x[ok].min() - 1, x[ok].max() + 1)
             off = f" (dropout to 0 at {minutes[~ok][0]:.0f} min, off scale)"
         ax.set_title(
-            f"{it['name']} ({int(it['block']):02d}:00) — kept: {counts['range']} pts (range) vs. {counts['max|x|']} pts (max|x|){off}",
+            f"{it['name']} ({int(it['block']):02d}:00) — kept: {counts['1%-trimmed MAD']} (MAD) · {counts['range']} (range) · {counts['max|x|']} (max|x|){off}",
             loc="left",
-            fontsize=8.8,
+            fontsize=8.6,
         )
         ax.set_xlim(0, 60)
         ax.tick_params(labelsize=8)
@@ -365,11 +371,11 @@ def plot_scales(items, study):
         fontweight="bold",
     )
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside upper right", ncols=3, frameon=False, fontsize=8.8)
-    return save_fig(fig, OUT, f"{PREFIX}scales", "One hour of each offset signal comparing points kept when errors are normalized by block range vs max|x|")
+    fig.legend(handles, labels, loc="outside upper right", ncols=4, frameon=False, fontsize=8.6)
+    return save_fig(fig, OUT, f"{PREFIX}scales", "One hour of each offset signal comparing points kept under 1%-trimmed MAD, block range, and max|x| normalization")
 
 
-NOISE_THETAS = (1.5e-3, 1.5e-4, 1.5e-5, 1.5e-6)
+NOISE_THETAS = (7.5e-3, 7.5e-4, 7.5e-5, 7.5e-6)
 NOISE_SHOWN = ["temperature", "flow", "motor-current", "vibration", "white-noise", "sine", "level-quiet", "pyrometer"]
 SPIKE_AT = 6.0  # °C above the pyrometer's floor: a scan on a spike (3σ)
 
@@ -384,7 +390,7 @@ def noise_study():
         for day in range(DAYS):
             for t, x in blocks(name, day, 1):
                 r = rank(t, x)
-                for key, theta, floor in (("on", 0.0015, True), ("off", 0.0015, False), ("don", None, True),
+                for key, theta, floor in (("on", 0.0075, True), ("off", 0.0075, False), ("don", None, True),
                                           ("doff", None, False)):
                     keep = r.refine(r.top(r.count(theta, noise_floor=floor)), PASSES)
                     d[key].append(len(keep))
@@ -421,11 +427,11 @@ def noise_study():
         for floor in (True, False):
             sweep_k[name, floor] = [np.mean([r.count(th, floor) for r in rs]) for th in NOISE_THETAS]
     settings = {
-        "θ = 0.0015, no floor": dict(error_per_point=0.0015, noise_floor=False),
-        "θ = 0.0015": dict(error_per_point=0.0015),
-        "default (θ = 2.8e-6 at 1 h)": {},
+        "θ = 0.0075, no floor": dict(error_per_point=0.0075, noise_floor=False),
+        "θ = 0.0075": dict(error_per_point=0.0075),
+        "default (θ = 1.4e-5 at 1 h)": {},
         "default, no floor": dict(noise_floor=False),
-        f"θ = 0.0015, max_error = {GUARD['pyrometer']:g}": dict(error_per_point=0.0015, max_error=GUARD["pyrometer"]),
+        f"θ = 0.0075, max_error = {GUARD['pyrometer']:g}": dict(error_per_point=0.0075, max_error=GUARD["pyrometer"]),
     }
     return per, sweep_k, pyrometer_study(settings)
 
@@ -472,7 +478,7 @@ def pyrometer_table(pyro):
 # ---------------------------------------------------------------------------
 
 CAP = 360  # points per hour: a tenth of the 1 s scans
-COARSE = 1.4e-3  # θ: half the range at 360 points (about the first default)
+COARSE = 7e-3  # θ: 2.5× scale at 360 points (equivalent to ~1.4e-3 on range)
 TUNING = {  # figure -> {label: prune kwargs}; max_error "loose" or "fine" is the signal's from MAX_ERROR
     "theta": {
         "default": {},
@@ -487,8 +493,8 @@ TUNING = {  # figure -> {label: prune kwargs}; max_error "loose" or "fine" is th
     },
 }
 TUNING_LABELS = {
-    "default": "θ = 2.8e-6 (default)",
-    f"default, max_points {CAP}": f"θ = 2.8e-6, max_points = {CAP}",
+    "default": "θ = 1.4e-5 (default)",
+    f"default, max_points {CAP}": f"θ = 1.4e-5, max_points = {CAP}",
     "coarse": f"θ = {COARSE:g}",
     "coarse, loose max_error": f"θ = {COARSE:g}, loose max_error",
     "coarse, fine max_error": f"θ = {COARSE:g}, fine max_error",
@@ -616,16 +622,16 @@ def theta_section(tuning):
     body = (
         "<p><code>error_per_point</code> (θ) acts as an exchange rate between error and point count. Prune adds points "
         "in order of how much they reduce the time-weighted RMSE and stops once an additional point no longer saves θ of "
-        "that RMSE (measured relative to the block's range and above its white-noise floor; see "
-        "<a href='#noise'>the noise floor</a>). Pick θ first by taking the RMSE you would accept at some reference "
-        "point count and dividing by that count, so θ = Y / X reads as \"Y error at X points.\" Note that X is not a "
-        "fixed target: simpler blocks stop earlier, while busier blocks keep more points at a higher error. The default "
-        "is 0.1% of the range at a tenth of the input length, θ = 0.001 / (n / 10), which is 2.8·10⁻⁶ for an hour of "
-        "1 s scans. Adding <code>max_points</code> puts a hard ceiling on top by dropping the least significant points "
-        "from the RMSE pass. We compare three settings below:</p><ul>"
-        "<li><b>default</b> with no cap (equivalent to θ = 2.8·10⁻⁶ on these 1 h blocks);</li>"
+        "that RMSE (measured relative to the block's scale—1%-trimmed time-weighted MAD from the median—and above its "
+        "white-noise floor; see <a href='#noise'>the noise floor</a>). Pick θ first by taking the relative RMSE you "
+        "would accept at some reference point count and dividing by that count, so θ = Y / X reads as \"Y error at X "
+        "points.\" Note that X is not a fixed target: simpler blocks stop earlier, while busier blocks keep more points "
+        "at a higher error. The default is 0.5% of scale at a tenth of the input length, θ = 0.005 / (n / 10), which is "
+        "1.4·10⁻⁵ for an hour of 1 s scans. Adding <code>max_points</code> puts a hard ceiling on top by dropping the "
+        "least significant points from the RMSE pass. We compare three settings below:</p><ul>"
+        "<li><b>default</b> with no cap (equivalent to θ = 1.4·10⁻⁵ on these 1 h blocks);</li>"
         f"<li><b>default, max_points {CAP}</b>, capping the output at a tenth of the 1 s scans;</li>"
-        f"<li><b>coarse</b>, with θ = {COARSE:g} (half the range at {CAP} points, or 5% at 36 points).</li></ul>"
+        f"<li><b>coarse</b>, with θ = {COARSE:g} (2.5× scale at {CAP} points, or 25% of scale at 36 points).</li></ul>"
         "<p>The figure shows one hour of eight signals (day 0 at 09:00, and the pyrometer's busiest hour). "
         "Each panel reports the number (and percentage) of points kept in the hour, whether the cap bound, the RMSE as a "
         "percentage of the hour's range, and the worst single-scan error in the signal's units.</p>"
@@ -696,9 +702,9 @@ def plot_pyrometer():
     counts = np.bincount((centers // 3600).astype(int), minlength=24)
     quiet, busy = int(np.argmin(counts)), int(np.argmax(counts))
     t = np.arange(3600.0)
-    settings = (("θ = 0.0015, no floor", dict(error_per_point=0.0015, noise_floor=False)),
-                ("θ = 0.0015, noise floor", dict(error_per_point=0.0015)),
-                ("the default (θ = 2.8e-6 at 1 h), noise floor", {}))
+    settings = (("θ = 0.0075, no floor", dict(error_per_point=0.0075, noise_floor=False)),
+                ("θ = 0.0075, noise floor", dict(error_per_point=0.0075)),
+                ("the default (θ = 1.4e-5 at 1 h), noise floor", {}))
     fig, axes = plt.subplots(3, 2, figsize=(12, 6.5), layout="constrained", sharex="col")
     for col, hour in enumerate((quiet, busy)):
         xb = x[3600 * hour:3600 * (hour + 1)]
@@ -732,18 +738,18 @@ def noise_section(noise):
                        f"{pct(np.mean(d['e_' + off]))} → {pct(np.mean(d['e_' + on]))}</span>"
                        for off, on in (("off", "on"), ("doff", "don"))])
     body = ("<p>Straight lines through noisy samples always leave roughly σ of residual error until nearly every point "
-            "is kept. On a quiet, noisy block whose range is only a few σ, that noise looks like real signal relative "
-            "to the range, so the RMSE pass keeps spending points just to trace it. With the noise floor enabled (the "
+            "is kept. On a quiet, noisy block whose scale is only a few σ, that noise looks like real signal relative "
+            "to the block's scale, so the RMSE pass keeps spending points just to trace it. With the noise floor enabled (the "
             "default), the stopping criterion uses √(e² − σ²) instead of e—an estimate of the error against the true "
             "signal beneath the noise. σ is estimated by <code>signewton.codec</code>'s shared Rust noise-floor estimator "
             "(<code>signewton_rs.estimate_noise</code> via <code>signewton/prune/_noise.py</code>): 12th-order differences "
             "with whiteness gating and lower-subband fallback on regular cadences, or normalized second divided "
-            "differences on irregular cadences. No smoothing "
+            "differences with exact-median cadence and lag-1/lag-2/long-lag whiteness gating on irregular cadences. No smoothing "
             "is applied and the point ranking stays unchanged; only the stopping point moves. The table shows, across "
-            "1 h blocks of all days, the median σ relative to block range, plus the points per hour (without → with "
-            "the floor) and mean RMSE over range against the scans underneath, at both θ = 0.0015 (the old default) "
-            "and the current default (θ = 0.001 / (n / 10), or 2.8e-6 for 3,600 scans).</p>"
-            + table(["signal", "σ / range", "θ = 0.0015", "default"], rows))
+            "1 h blocks of all days, the median σ relative to block scale, plus the points per hour (without → with "
+            "the floor) and mean RMSE over scale against the scans underneath, at both θ = 0.0075 (coarse) "
+            "and the current default (θ = 0.005 / (n / 10), or 1.4e-5 for 3,600 scans).</p>"
+            + table(["signal", "σ / scale", "θ = 0.0075", "default"], rows))
     rows = [[tag, f"{np.mean(d['n']):.0f}", f"{100 * np.mean(np.array(d['sigma']) > 0):.0f}%",
              f"{np.mean(d['k']):.0f} · {pct(np.mean(d['e']))}", f"{np.mean(d['k_off']):.0f} · {pct(np.mean(d['e_off']))}",
              pct(np.mean(d["e_in"]))] for tag, d in per["archives"].items()]
@@ -751,8 +757,8 @@ def noise_section(noise):
              "false for historian archives where swinging door or a deadband retains points specifically because of "
              "their values. Even on a smooth tag, archived points pass white-noise tests just like raw scans and yield "
              "an apparent σ near CompDev. To prevent false triggers, the noise floor only runs when a block has a "
-             "regular cadence—at least 90% of intervals equal to one scan, using signewton.codec's shared Rust "
-             "cadence check. The table evaluates the tags' swinging-door archives over 1 h "
+             "scan cadence—at least 90% of intervals equal to one scan, or symmetric clock jitter up to ~50%, using "
+             "signewton.codec's shared Rust cadence check. The table evaluates the tags' swinging-door archives over 1 h "
              "blocks across all days, showing archived points/h, the share of blocks activating the floor, and default "
              "prune points/h and RMSE over range against the 1 s scans (with and without <code>noise_floor</code>) "
              "alongside the archive's own RMSE. Tank level and valve are omitted because they only archive 2–5 points "
@@ -789,11 +795,11 @@ def noise_section(noise):
     return body
 
 
-GUARD_THETA = 0.0015  # the guard and refit studies' rmse pass: coarse, so that the guards do the work
+GUARD_THETA = 0.0075  # the guard and refit studies' rmse pass: coarse, so that the guards do the work
 
 
 WEEK_POINTS = 131_072  # a week-summary store: at most this many points per week ...
-WEEK_THETA = 0.001 / WEEK_POINTS  # ... and 0.1% of the week's range at that many
+WEEK_THETA = 0.005 / WEEK_POINTS  # ... and 0.5% of the week's scale at that many
 HOUR = np.timedelta64(1, "h")  # for datetime64 times
 HOUR_NS = 3_600 * 10**9  # for the corpus's integer nanoseconds
 
@@ -838,7 +844,7 @@ def guard_study():
                 rmse_met = True
             else:
                 idx, rmse_met = picks[m]
-            worst = r.errors(idx)[1] * it["range"]
+            worst = r.errors(idx)[1] * r._span
             # the cap cut the rmse pass, or relaxed max_error
             capped = "max_points" in m and (not rmse_met or worst > tol * (1 + 1e-9))
             out[m]["k"].append(len(idx))
@@ -861,7 +867,7 @@ def max_error_pass_study():
         r = it["r"]
         if not len(r._tau):
             continue
-        tol = GUARD[it["name"]] / it["range"]
+        tol = GUARD[it["name"]] / r._span
         base = r.refine(r.top(r.count(GUARD_THETA)), PASSES)
         local = np.searchsorted(r._live, base)
         calls = {SPLITS[0]: lambda: B.other_max_error_pass(r._tau, r._y, local, tol, False),
@@ -914,7 +920,7 @@ def refit_study():
             continue
         e1, m1 = r.errors(idx, r.refit(idx))
         guarded = r.select(GUARD_THETA, max_error=GUARD[it["name"]])[0]
-        held = r.errors(guarded, r.refit(guarded))[1] * it["range"] <= GUARD[it["name"]] * (1 + 1e-9)
+        held = r.errors(guarded, r.refit(guarded))[1] * r._span <= GUARD[it["name"]] * (1 + 1e-9)
         d = out.setdefault(it["name"], {"rmse": [], "max": [], "held": []})
         d["rmse"].append(e1 / e0)
         d["max"].append(m1 / m0)
@@ -972,14 +978,14 @@ def plot_curves(items):
         n = len(it["x"])
         pct_kept = 100.0 * np.arange(len(e)) / n
         ok = np.isfinite(e) & (e > 0) & (pct_kept > 0)
-        ax.loglog(pct_kept[ok], e[ok], color=C[0], lw=1.6, label="error curve (RMSE / range)")
-        # Amortized stopping line: RMSE/range = θ * k, where k = n * pct_kept / 100
-        theta_def = 0.001 / (n / 10.0)
+        ax.loglog(pct_kept[ok], e[ok], color=C[0], lw=1.6, label="error curve (RMSE / scale)")
+        # Amortized stopping line: RMSE/scale = θ * k, where k = n * pct_kept / 100
+        theta_def = signewton.prune.ERROR_AT_A_TENTH / (n / 10.0)
         ax.loglog(x_line, theta_def * (n * x_line / 100.0), color=C[2], lw=1.0, ls="--",
-                  label="θ = 2.8e-6 (default)")
+                  label="θ = 1.4e-5 (default)")
         ax.loglog(x_line, COARSE * (n * x_line / 100.0), color=C[1], lw=1.0, ls=":",
                   label=f"θ = {COARSE:g} (coarse)")
-        ax.set_ylim(1e-6, 1)
+        ax.set_ylim(1e-5, 5)
         ax.set_xlim(0.05, 110)
         ax.set_title(it["name"], loc="left", fontsize=9)
         ax.tick_params(labelsize=8)
@@ -987,7 +993,7 @@ def plot_curves(items):
     for ax in axes[-1]:
         ax.set_xlabel("points kept (% of 3,600 scans)", fontsize=8)
     for ax in axes[:, 0]:
-        ax.set_ylabel("RMSE / range", fontsize=8)
+        ax.set_ylabel("RMSE / scale", fontsize=8)
     for ax in axes.ravel():
         ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}%"))
     handles, labels = axes[0, 0].get_legend_handles_labels()
@@ -1111,8 +1117,8 @@ def build_prune_expo():
 
     settings = [
         ("default", "Default (auto θ + noise floor)", {}, C_PRIMARY, "pruned (default)"),
-        ("coarse", "Coarse (θ = 0.001)", {"error_per_point": 0.001}, C_SECONDARY, "pruned (coarse)"),
-        ("guarded", "Max-error guarded (1.5% span)", {"error_per_point": 0.001, "max_error_frac": 0.015}, C_TERTIARY, "pruned (1.5% max err)"),
+        ("coarse", "Coarse (θ = 0.005)", {"error_per_point": 0.005}, C_SECONDARY, "pruned (coarse)"),
+        ("guarded", "Max-error guarded (1.5% span)", {"error_per_point": 0.005, "max_error_frac": 0.015}, C_TERTIARY, "pruned (1.5% max err)"),
     ]
 
     tab_items = []
@@ -1191,7 +1197,7 @@ def build_prune_expo():
             )
         elif slug_name == "coarse":
             cap = (
-                "<b>Coarse (<code>error_per_point=0.001</code>):</b> Drops even more points (~1–6% kept), visibly "
+                "<b>Coarse (<code>error_per_point=0.005</code>):</b> Drops even more points (~1–6% kept), visibly "
                 "simplifying fine ripples into longer straight chords."
             )
         else:
@@ -1209,11 +1215,10 @@ def build_prune_expo():
 
 
 def build_public_prune_curves():
-    """2x4 log-log RMSE vs % kept curves with diagonal theta lines on canonical public + synthetic datasets."""
+    """2x4 log-log RMSE/scale vs % kept curves with both noise_floor=True and noise_floor=False stopping boundaries."""
     keys = ["power", "hydraulic", "skab", "ecg", "seismic", "imu", "noisy-sine", "pyrometer"]
     loaded = [load_canonical(k) for k in keys]
-    fig, axes = plt.subplots(2, 4, figsize=(12.2, 5.4), layout="constrained", sharex=True, sharey=True)
-    x_line = np.logspace(np.log10(0.1), np.log10(100.0), 120)
+    fig, axes = plt.subplots(2, 4, figsize=(12.2, 5.6), layout="constrained", sharex=True, sharey=True)
     tbl_rows = []
 
     for ax, s in zip(axes.ravel(), loaded):
@@ -1223,34 +1228,51 @@ def build_public_prune_curves():
         # Cap at 6,000 samples for fast exact ranking curves
         if len(x) > 6000:
             t_ns, x = t_ns[:6000], x[:6000]
-        finite = np.isfinite(x)
-        span = float(np.max(x[finite]) - np.min(x[finite])) or 1.0
         n = len(x)
         t_dt = t_ns.view("datetime64[ns]")
         r = rank(t_dt, x)
+        scale = r._span or 1.0
         e = r.relative_rmse()
         pct_kept = 100.0 * np.arange(len(e)) / n
         ok = np.isfinite(e) & (e > 0) & (pct_kept > 0)
         line_col = C_SYNTH if s.is_synthetic else C_PRIMARY
-        ax.loglog(pct_kept[ok], e[ok], color=line_col, lw=1.7, label="error curve (RMSE / range)")
+        ax.loglog(pct_kept[ok], e[ok], color=line_col, lw=1.7, label="error curve (RMSE / scale)")
 
-        # Diagonal θ stopping lines: RMSE/range = θ * k, where k = n * pct_kept / 100
-        theta_def = 0.001 / (n / 10.0)
-        theta_coarse = 0.001
-        ax.loglog(x_line, theta_def * (n * x_line / 100.0), color=C_TERTIARY, lw=1.1, ls="--", label="default θ line")
-        ax.loglog(x_line, theta_coarse * (n * x_line / 100.0), color=C_SECONDARY, lw=1.1, ls=":", label="coarse θ = 0.001")
+        # Stopping boundaries for k >= k_min:
+        #   noise_floor=False: θ * (k - k_min + 1)
+        #   noise_floor=True:  sqrt(σ_rel^2 + (θ * (k - k_min + 1))^2)
+        k_min = r.min_points
+        k_vals = np.unique(np.concatenate([
+            np.arange(k_min, min(k_min + 20, n + 1), dtype=np.float64),
+            np.geomspace(max(k_min, 1), n, 140),
+        ]))
+        x_pct = 100.0 * k_vals / n
+        theta_def = signewton.prune.ERROR_AT_A_TENTH / (n / 10.0)
+        theta_coarse = 0.005
+        diag_def = theta_def * (k_vals - k_min + 1.0)
+        diag_crs = theta_coarse * (k_vals - k_min + 1.0)
+        sigma_rel = r._noise
 
-        # Mark where default prune() actually stops (including noise floor!)
+        if sigma_rel > 0.0:
+            # Fainter dotted diagonals for noise_floor=False
+            ax.loglog(x_pct, diag_def, color=C_TERTIARY, lw=0.9, ls=":", alpha=0.5)
+            ax.loglog(x_pct, diag_crs, color=C_SECONDARY, lw=0.9, ls=":", alpha=0.5)
+            # Full-opacity nonlinear combined boundaries for noise_floor=True
+            ax.loglog(x_pct, np.hypot(sigma_rel, diag_def), color=C_TERTIARY, lw=1.35, ls="--")
+            ax.loglog(x_pct, np.hypot(sigma_rel, diag_crs), color=C_SECONDARY, lw=1.35, ls="-.")
+        else:
+            # No white noise detected: noise_floor=True coincides with the diagonal
+            ax.loglog(x_pct, diag_def, color=C_TERTIARY, lw=1.35, ls="--")
+            ax.loglog(x_pct, diag_crs, color=C_SECONDARY, lw=1.35, ls="-.")
+
+        # Mark where default prune() actually stops (post-refine() RMSE)
         p_def = signewton.prune.prune(t_dt, x)
         p_crs = signewton.prune.prune(t_dt, x, error_per_point=theta_coarse)
-        noise_rel = p_def.noise / span
-        if noise_rel > 1e-5:
-            ax.axhline(noise_rel, color="#c0392b", lw=1.0, ls="-.", alpha=0.85)
         def_pct = 100.0 * len(p_def) / n
-        def_rmse = max(p_def.rmse / span, 1e-6)
+        def_rmse = max(p_def.rmse / scale, 1e-6)
         ax.scatter([def_pct], [def_rmse], color=line_col, edgecolor="k", s=34, zorder=5)
 
-        ax.set_ylim(1e-5, 1.0)
+        ax.set_ylim(1e-4, 5.0)
         ax.set_xlim(0.1, 110)
         ax.set_title(s.label, loc="left", fontsize=8.8, color=C_SYNTH if s.is_synthetic else "#1a1a1a")
         ax.tick_params(labelsize=7.8)
@@ -1262,28 +1284,29 @@ def build_public_prune_curves():
             f"{n:,}",
             f"{len(p_def):,} ({def_pct:.1f}%)",
             f"<b>{n / max(len(p_def), 1):.1f}×</b>",
-            f"{100 * p_def.rmse / span:.2g}%",
+            f"{100 * p_def.rmse / scale:.2g}%",
             f"{len(p_crs):,} ({100 * len(p_crs) / n:.1f}%)",
             f"{n / max(len(p_crs), 1):.1f}×",
-            f"{100 * p_crs.rmse / span:.2g}%",
+            f"{100 * p_crs.rmse / scale:.2g}%",
         ])
 
     for ax in axes[-1]:
         ax.set_xlabel("points kept (%, log — left is smaller)", fontsize=8.5)
     for ax in axes[:, 0]:
-        ax.set_ylabel("RMSE / range (log — down is less error)", fontsize=8.5)
+        ax.set_ylabel("RMSE / scale (log — down is less error)", fontsize=8.5)
     from matplotlib.lines import Line2D
     handles = [
-        Line2D([], [], color=C_PRIMARY, lw=1.7, label="error curve (RMSE / range)"),
-        Line2D([], [], color=C_TERTIARY, lw=1.1, ls="--", label="default θ line"),
-        Line2D([], [], color=C_SECONDARY, lw=1.1, ls=":", label="coarse θ = 0.001"),
-        Line2D([], [], color="#c0392b", lw=1.0, ls="-.", label="white-noise floor (σ / range)"),
-        Line2D([], [], marker="o", ls="", color=C_PRIMARY, markeredgecolor="k", ms=6, label="default stop"),
+        Line2D([], [], color=C_PRIMARY, lw=1.7, label="error curve (RMSE / scale)"),
+        Line2D([], [], color=C_TERTIARY, lw=1.35, ls="--", label="default θ (noise_floor=True)"),
+        Line2D([], [], color=C_TERTIARY, lw=0.9, ls=":", alpha=0.6, label="default θ (noise_floor=False)"),
+        Line2D([], [], color=C_SECONDARY, lw=1.35, ls="-.", label="coarse θ = 0.005 (noise_floor=True)"),
+        Line2D([], [], color=C_SECONDARY, lw=0.9, ls=":", alpha=0.6, label="coarse θ = 0.005 (noise_floor=False)"),
+        Line2D([], [], marker="o", ls="", color=C_PRIMARY, markeredgecolor="k", ms=6, label="default stop (refined)"),
     ]
-    fig.legend(handles=handles, loc="outside upper right", ncols=5, frameon=False, fontsize=8.4)
+    fig.legend(handles=handles, loc="outside upper right", ncols=3, frameon=False, fontsize=8.2)
     img = save_fig(fig, OUT, f"{PREFIX}public-curves", "Prune error vs percentage of points kept on canonical public and synthetic datasets")
     tbl = table(
-        ["dataset", "input pts", "default kept", "reduction", "default RMSE", "coarse kept", "coarse red.", "coarse RMSE"],
+        ["dataset", "input pts", "default kept", "reduction", "default RMSE / scale", "coarse kept", "coarse red.", "coarse RMSE / scale"],
         tbl_rows,
     )
     return img, tbl
@@ -1334,13 +1357,16 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
 
     pub_curves_img, pub_curves_tbl = build_public_prune_curves()
     section("public-curves", "2. Error vs. size tradeoffs on public datasets",
-            "<p>Vertical axis is reconstruction RMSE relative to range (log — down is less error); horizontal axis is "
-            "percentage of points kept (log — left is smaller). Two stopping bounds are drawn on each panel: the "
-            "diagonal <b>θ-line</b> (<code>error_per_point</code>) and the horizontal <b>white-noise floor</b> "
-            "(estimated <code>σ / range</code>, when detected). Default <code>prune()</code> stops where excess error "
-            "above the noise floor <code>√(e² − σ²)</code> crosses the θ-line—hugging the noise floor on noisy signals "
-            "(SKAB, Noisy Sine, Pyrometer, ECG) and following the curve down to the θ-line on low-noise or irregular-clock "
-            "signals (UCI Hydraulic, IRIS Seismic, Smartphone IMU).</p>"
+            "<p>Vertical axis is reconstruction RMSE relative to each block's scale (1%-trimmed time-weighted MAD from the "
+            "median; log — down is less error); horizontal axis is percentage of points kept (log — left is smaller). "
+            "Each panel plots both stopping boundaries for default θ and coarse θ = 0.005: the faint dotted diagonal "
+            "<code>θ·(k − k<sub>min</sub> + 1)</code> for <code>noise_floor=False</code>, and the curved boundary "
+            "<code>√(σ<sub>rel</sub>² + (θ·(k − k<sub>min</sub> + 1))²)</code> for <code>noise_floor=True</code> "
+            "(which asymptotes to the detected white-noise floor <code>σ / scale</code> on noisy signals like SKAB, "
+            "Noisy Sine, Pyrometer, and ECG, and coincides with the diagonal on low-noise or irregular-clock signals "
+            "like UCI Hydraulic, IRIS Seismic, and Smartphone IMU). The circle marks where default <code>prune()</code> "
+            "stops, plotted at its post-<code>refine()</code> RMSE (so it can sit slightly below the unrefined stopping "
+            "boundary).</p>"
             + pub_curves_img + pub_curves_tbl)
 
     section("tuning", "Choosing θ and max_points", theta_section(tuning))
@@ -1392,14 +1418,15 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
     section("quality", "Ranking quality at a fixed count", body)
 
     # curves
-    section("curves", "Error curves", "<p>These curves show what a stopping rule sees: relative RMSE versus percentage "
-            "of points kept (from the initial ranking, before refinement) for one hour of each signal. Smooth signals "
-            "decay steeply as k⁻² (sine), random walks decay as k⁻½ (temperature, pH), and white noise stays nearly "
-            "flat until most points are kept; step and ramp signals drop sharply and then flatten onto their noise "
-            "floor. The diagonal lines plot <code>RMSE / range = θ · k</code> for the default "
-            "(<code>θ = 2.8e-6</code>, green dashed) and coarse (<code>θ = 1.4e-3</code>, orange dotted) settings: "
-            "without a noise floor, the amortized rule stops right where the blue curve crosses the chosen θ line "
-            "(and with the noise floor enabled, noisy blocks stop earlier once the remaining error reaches σ).</p>"
+    section("curves", "Error curves", "<p>These curves show what a stopping rule sees: relative RMSE (over block scale, "
+            "1%-trimmed time-weighted MAD from the median) versus percentage of points kept (from the initial ranking, "
+            "before refinement) for one hour of each signal. Smooth signals decay steeply as k⁻² (sine), random walks "
+            "decay as k⁻½ (temperature, pH), and white noise stays nearly flat until most points are kept; step and ramp "
+            "signals drop sharply and then flatten onto their noise floor. The diagonal lines plot "
+            "<code>RMSE / scale = θ · k</code> for the default (<code>θ = 1.4e-5</code>, green dashed) and coarse "
+            f"(<code>θ = {COARSE:g}</code>, orange dotted) settings: without a noise floor, the amortized rule stops "
+            "right where the blue curve crosses the chosen θ line (and with the noise floor enabled, noisy blocks stop "
+            "earlier once the remaining error reaches σ).</p>"
             + plot_curves(items))
 
     # rules
@@ -1452,13 +1479,14 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
     # scale
     s_items, s_names, study, slength = scale
     all_names = SIGNALS + OFFSET
-    body = ("<p>So far, errors have been normalized by each block's range, which keeps relative precision independent "
-            "of units and DC offset: a furnace drifting 4 °F around 2,115 °F receives the same relative precision as a "
-            "valve swinging from 0 to 100%. Alternatives include normalizing by the block's largest absolute value, "
-            "the geometric mean of range and max|x|, or a known per-series span (modeled here as each signal's range "
-            "across all days, similar to a historian's configured span—something a schema-free store does not have). "
-            "The choice of scale does not affect the point ranking, only the stopping thresholds. To test this, we add "
-            "six offset <a href='#signals'>signals</a>: " + ", ".join(OFFSET) + ".</p>")
+    body = ("<p>Errors are normalized by each block's <b>1%-trimmed time-weighted MAD from the median</b> "
+            "(<code>trim_aad_1%</code>), which keeps relative precision independent of units, DC offset, and brief "
+            "single-point glitches: a furnace drifting 4 °F around 2,115 °F keeps the same relative precision even "
+            "when a single scan drops out to 0 °F. Alternatives include normalizing by the block's full range, its "
+            "standard deviation, its largest absolute value (<code>max|x|</code>), or a known per-series span (modeled "
+            "here as each signal's range across all days, similar to a historian's configured span—something a "
+            "schema-free store does not have). The choice of scale does not affect the point ranking, only the stopping "
+            "thresholds. To test this, we add six offset <a href='#signals'>signals</a>: " + ", ".join(OFFSET) + ".</p>")
     shown = SIGNALS + OFFSET
     rows = []
     for (rule, sc), d in study.items():
@@ -1502,7 +1530,7 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
     section("noise", "The noise floor", noise_section(noise))
 
     section("guards", "max_error and max_points against swinging door",
-            "<p>Here we compare the RMSE pass alone at θ = 0.0015 (the old coarse default, chosen so the guards do "
+            f"<p>Here we compare the RMSE pass alone at θ = {GUARD_THETA:g} (coarse, chosen so the guards do "
             "most of the work), with a per-signal <code>max_error</code> (each historian tag's CompDev, or an "
             f"equivalent practical tolerance), and with an added <code>max_points</code> = {CAP}/h cap (10% of the "
             "1 s scans). Any segment from the RMSE pass that exceeds <code>max_error</code> is split using the "
@@ -1550,7 +1578,7 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
             "<p>Passing <code>include_regular_intervals=np.timedelta64(1, \"h\")</code> forces prune to retain the "
             "first point, minimum, and maximum of every clock hour so downstream queries can read exact hourly stats "
             f"directly from the pruned series. Here we test day-long blocks across all {DAYS} days using a "
-            f"week-summary store's rate: up to {WEEK_POINTS:,} points per week and θ = 0.001 / {WEEK_POINTS:,} for a "
+            f"week-summary store's rate: up to {WEEK_POINTS:,} points per week and θ = 0.005 / {WEEK_POINTS:,} for a "
             f"week (scaled to θ × 7 and at most {WEEK_POINTS // 7:,} points per day). The table lists points/h without "
             "and with hourly intervals, forced points/h beyond the block's own required points, the net change in "
             "points bought by the RMSE pass, and the geometric-mean RMSE ratio. Forced points do not count against "
@@ -1668,16 +1696,16 @@ noise floor only activates when at least 90% of intervals follow a regular scan 
 untouched.</p>
 
 <h3>Error scaling and block length</h3>
-<p>Normalizing errors by each block's range is the best schema-free choice. Calibrated to 36 points/h, it achieves
-1.2% mean RMSE over each signal's full span—nearly matching the 1.0% possible when you already know every sensor's
-configured span—and automatically gives small variations on large offsets (like a furnace drifting 4 °F around 2,115 °F)
-appropriate precision. Normalizing by <code>max|x|</code> depends arbitrarily on where zero sits (keeping 74 points/h
-for ambient temperature in °C versus 14 in kelvin) and starves high-offset signals. Block range has only two weak
-spots: quiet blocks can spend points tracing tiny dither, and single-point glitches widen the range and coarsen the rest
-of the block. Both are cleanly handled by setting an absolute <code>max_error</code> guard. Note also that longer blocks
-naturally keep fewer points per hour than short blocks (a 12 h block uses about 0.30× the points of twelve 1 h blocks),
-both because one long block only pays once for required endpoints/extrema and because it can spend its points where the
-signal actually moves.</p>
+<p>Normalizing errors by each block's <b>1%-trimmed time-weighted MAD from the median</b> (<code>trim_aad_1%</code>)
+is the strongest schema-free choice. It keeps relative precision invariant to units and DC offset (giving a furnace
+drifting 4 °F around 2,115 °F the same precision as a 0–100% valve) while eliminating block-range's vulnerability to
+brief dropouts and spikes: a single-point dropout to 0 °F widens block range by ~500× and coarsens the rest of the
+block under range scaling, whereas <code>trim_aad_1%</code> ignores the top and bottom 1% of time-weighted mass and
+leaves the block's scale virtually unchanged (falling back to untrimmed time-weighted MAD on flat blocks with brief
+&lt;1% pulses). Normalizing by <code>max|x|</code> depends arbitrarily on where zero sits (keeping far more points for
+ambient temperature in °C than in kelvin) and starves high-offset signals. Note also that longer blocks naturally keep
+fewer points per hour than short blocks, both because one long block only pays once for required endpoints/extrema and
+because it can spend its points where the signal actually moves.</p>
 
 <h3>Bounding worst-case error with <code>max_error</code> and <code>max_points</code></h3>
 <p>Because time-weighted RMSE averages out brief spikes (like a 4 s pyrometer spike), <code>max_error</code> adds a
@@ -1701,12 +1729,12 @@ continues to hold on only 41% of blocks, so refitting stays opt-in.</p>
 <h3>API summary</h3>
 <p><code>prune(t, x)</code> returns the kept timestamps and values, the resulting RMSE and max error, and status flags
 (<code>rmse_met</code>, <code>max_error_met</code>, <code>max_points_met</code>). By default it runs the RMSE pass with
-<code>noise_floor=True</code> and <code>error_per_point</code> (θ) set to 0.1% of block range at a tenth of the input
-length—keeping ~4% of scans on average and 2% on the median block. Layer <code>max_points</code> for a hard ceiling and
-<code>max_error</code> for an absolute worst-case bound; set θ = 0 with <code>max_points</code> to keep the best
-fixed count, or θ = ∞ with <code>max_error</code> to run only the worst-case guard. Runs of non-finite values always
-keep their start and neighboring finite points (forward hold). The other stopping rules evaluated on this page are
-experimental baselines in <code>tslab/prune/rules.py</code>.</p>
+<code>noise_floor=True</code> and <code>error_per_point</code> (θ) set to 0.5% of block scale (1%-trimmed time-weighted
+MAD from the median) at a tenth of the input length—keeping ~4% of scans on average and ~1–2% on the median block. Layer
+<code>max_points</code> for a hard ceiling and <code>max_error</code> for an absolute worst-case bound; set θ = 0 with
+<code>max_points</code> to keep the best fixed count, or θ = ∞ with <code>max_error</code> to run only the worst-case
+guard. Runs of non-finite values always keep their start and neighboring finite points (forward hold). The other stopping
+rules evaluated on this page are experimental baselines in <code>tslab/prune/rules.py</code>.</p>
 """
 
 

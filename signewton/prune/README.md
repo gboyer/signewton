@@ -7,14 +7,14 @@ keeps a subset of the points, far fewer and much lossier.
 ```python
 import signewton.prune
 
-p = signewton.prune.prune(t, x, error_per_point=0.002 / 360)  # 0.2% of the range at 360 points
-p = signewton.prune.prune(t, x)  # default: 0.1% at a tenth of the points
+p = signewton.prune.prune(t, x, error_per_point=0.01 / 360)  # 1% of scale at 360 points
+p = signewton.prune.prune(t, x)  # default: 0.5% of scale at a tenth of the points
 p.times, p.values  # the kept points
 p.rmse, p.max_error  # the errors they leave, in value units
 p.noise  # the white-noise σ the rmse pass reads above
 p = signewton.prune.prune(t, x, max_points=360, max_error=0.5)  # with guards
 p.rmse_met, p.max_error_met, p.max_points_met  # which asks were met
-p = signewton.prune.prune(t, x, error_per_point=0.002 / 360, max_points=720)  # ... and at most 720
+p = signewton.prune.prune(t, x, error_per_point=0.01 / 360, max_points=720)  # ... and at most 720
 p = signewton.prune.prune(t, x, error_per_point=0, max_points=36)  # the best 36 points
 p = signewton.prune.prune(t, x, error_per_point=np.inf, max_error=0.5)  # the max_error pass alone
 p = signewton.prune.prune(t, x, include_regular_intervals=np.timedelta64(1, "h"))  # each hour's first, min, max
@@ -25,29 +25,29 @@ Two passes choose the points:
 - **The rmse pass** (`error_per_point`): one O(n log n) pass orders every point by significance,
   bottom-up: it removes the point whose removal adds the least time-weighted error, integrated
   exactly per segment, and records the error of every count. The count is the first where the RMSE
-  left, relative to the block's range, falls below `error_per_point` times the points added: error
+  left, relative to the block's scale (1%-trimmed time-weighted mean absolute deviation from the
+  median, `trim_aad_1%`), falls below `error_per_point` times the points added: error
   and points traded at a fixed rate, more points for complex blocks, fewer for simple ones,
   sublinearly. Two O(n) refinement passes then move each point to where it fits best between its
   neighbours (4-6% above the optimal choice on 1 h blocks).
 - **Choosing `error_per_point`.** Think of it as "Y RMSE at X points": `error_per_point = Y / X`
-  (0.002 / 360 for 0.2% of the range at 360 points). Only the ratio counts (0.4% at 720 is the
+  (0.01 / 360 for 1% of the block's scale at 360 points). Only the ratio counts (2% at 720 is the
   same setting), and X is not a target: a simple block stops well before it, a complex one goes
   past, so add `max_points` if X is a ceiling. A fixed rate keeps about as many points of an hour
   at any sampling rate; for blocks H times as long, divide it by H (that keeps about as many per
-  hour on signals with structure). **The default** (`None`) is 0.1% at a tenth of the input's
-  points, `ERROR_AT_A_TENTH / (len(values) / 10)` (2.8e-6 for an hour of 1 s scans, no cap): on
-  the report's corpus 158 points per hour on average (median 78, the most 614, 21% of blocks over
-  360). Since it scales with the input's length, it does the H for you, but it keeps 0.1-0.6x as
-  many points per hour at 10 s scans as at 1 s: it is partly a compression ratio. Choose a rate
-  for your data rather than rely on it.
+  hour on signals with structure). **The default** (`None`) is 0.5% of scale at a tenth of the
+  input's points, `ERROR_AT_A_TENTH / (len(values) / 10)` (1.4e-5 for an hour of 1 s scans, no cap):
+  on the report's corpus ~159 points per hour on average (median 32). Since it scales with the input's
+  length, it does the H for you, but it keeps fewer points per hour at 10 s scans as at 1 s: it is
+  partly a compression ratio. Choose a rate for your data rather than rely on it.
   `error_per_point=0` makes every point worth keeping (with `max_points`: the best `max_points`);
   `np.inf` keeps only the required points (with `max_error`: the max_error pass alone).
   By default the RMSE is read above the input's own white noise (`noise_floor`, below), so the pass
   doesn't buy points that only trace the noise.
 - **The max_error pass** (`max_error`): no input point strays further than this, in value units,
   from the kept lines. It only adds points (see below). At the same guarantee it keeps far fewer
-  points than swinging door, and it also covers what a range-relative error can't (a quiet block's
-  own dither, a glitch that sets a block's range, the block length). A `max_error` below the noise
+  points than swinging door, and it also covers what a scale-relative error can't (a quiet block's
+  own dither, narrow spikes, or the block length). A `max_error` below the noise
   keeps most of the points, as swinging door does (at σ about half, at 0.6σ two thirds); `prune`
   warns then, with σ the noise floor's estimate. A `max_error` of a few σ is also what keeps narrow
   events on the noise (spikes of a few seconds in an hour), which a time-weighted RMSE counts as
@@ -97,7 +97,7 @@ the error against the signal under the noise. σ is computed by `signewton.codec
 estimator (`signewton_rs.estimate_noise`, wrapped in `signewton/prune/_noise.py`; `p.noise` reports it):
 regular-cadence series use 12th-order differences with whiteness gating, lower-subband anti-alias
 fallback, and a first-difference step cap, while irregular-cadence series use normalized second
-divided differences with lag-1 whiteness gating. Smooth and quantized signals read 0 and don't
+divided differences with exact per-pair lag-1/lag-2 whiteness and lags 4..=7 decay gating. Smooth and quantized signals read 0 and don't
 change. Nothing is smoothed: the kept points are still samples, and the ranking is the same; only
 where it stops moves.
 
@@ -106,14 +106,16 @@ the times were chosen independently of the values. An archive's weren't: swingin
 keeps a point because of its value, and on a smooth tag its points pass tests of white noise as well
 as raw scans do (temperature: σ read as 3x the scans' noise, about the CompDev, and the floor then
 doubled the error). That can't be told from the values, only from the times, so irregular timestamps
-only run the noise floor when they have a regular cadence: at least 90% of intervals within one
-scan, using the exact same cadence check as `signewton.codec`. Short series (< 128 regular samples, or
-fewer than 254 single-scan triplets on irregular times) return `0`. Dense scattered non-finite
+only run the noise floor when they have a scan cadence: either at least 90% of intervals within one
+scan (0.5×–1.5× the exact median interval), or symmetric clock jitter up to ~50% (≥60% within one
+scan, symmetric tails, and <1.5% beyond 2.5× median), using the exact same cadence check as
+`signewton.codec`. Short series (< 128 regular samples, or
+fewer than 254 valid triplets on irregular times) return `0`. Dense scattered non-finite
 samples (roughly >= 20% random NaNs, or every 4th sample NaN, leaving too few unmasked windows)
 also return `0`, whereas contiguous gaps and <= 10% random NaNs preserve the estimate. On
 irregular/gapped timestamps, plain white noise keeps the floor, while strongly curved or spiky
-signals may conservatively return `0` under the 2nd-difference lag-1 whiteness gate. An archive,
-or times jittered by more than half a scan, get none (`noise` 0). For an archive on a regular grid
+signals and high-frequency tones are rejected by the lag-1/lag-2 and long-lag whiteness gates. An
+archive or Poisson/event arrivals get none (`noise` 0). For an archive on a regular grid
 (resampled), pass `noise_floor=False`.
 
 On the report's corpus (1 h blocks, 1 s scans), at `error_per_point=0.0015` the noise-dominated
@@ -188,7 +190,7 @@ points fixed (same RMSE at the same count, 3-5x slower); a secant search for the
 ## Experiments
 
 `signewton.prune._api.rank(t, x)` gives the steps (not part of the API): `r.relative_rmse()` (the error of
-every count, relative to the block's range, before the noise floor), `r.noise`, `r.top(k)` (nested),
+every count, relative to the block's scale `trim_aad_1%`, before the noise floor), `r.noise`, `r.top(k)` (nested),
 `r.refine(...)`, `r.select(...)`, `r.refit(...)`, `r.errors(...)`.
 
 The experiments behind the choices are in
