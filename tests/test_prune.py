@@ -174,10 +174,25 @@ def test_error_per_point():
     for floor, e in ((True, np.sqrt(np.maximum(raw**2 - sigma**2, 0))), (False, raw)):
         for theta in (1e-4, 1e-3, 1e-2):
             k = r.count(error_per_point=theta, noise_floor=floor)
-            assert e[k] < theta * (k - r.min_points + 1)
-            assert all(
-                e[j] >= theta * (j - r.min_points + 1) for j in range(r.min_points, k)
-            )
+            ok = [
+                j
+                for j in range(r.min_points, r.n + 1)
+                if e[j] < theta * (j - r.min_points + 1)
+            ]
+            k0 = ok[0] if ok else r.n
+            if floor and sigma > 0 and k0 > r.min_points:
+                tol = 2.0 * sigma / np.sqrt(len(x))
+                want = next(
+                    j for j in range(r.min_points, k0 + 1) if raw[j] <= raw[k0] + tol
+                )
+                assert k == want
+            else:
+                assert k == k0
+                assert e[k] < theta * (k - r.min_points + 1)
+                assert all(
+                    e[j] >= theta * (j - r.min_points + 1)
+                    for j in range(r.min_points, k)
+                )
     assert r.count(error_per_point=1e-3) > r.count(error_per_point=1e-2)
     assert (
         r.count(error_per_point=0) == r.n
@@ -977,3 +992,137 @@ def test_noise_regularity_dispatch_float_int_datetime_uint64():
     t_u64_irreg = t_u64_reg + jitter_u64
     t_u64_irreg.sort()
     assert rank(t_u64_irreg, x_white).noise == pytest.approx(2.0, rel=0.12)
+
+
+def test_noise_floor_stop_and_revert_plateau():
+    """count(noise_floor=True) rewinds across a flat or non-monotone noise-floor plateau within 2σ/√n."""
+    from signewton.prune._api import Ranking
+
+    # Build a synthetic Ranking whose relative_rmse curve drops rapidly to a flat/slightly-non-monotone
+    # noise plateau near σ = 1.0 (n = 400 -> 2σ/√n = 0.10), then dips below the threshold much later.
+    n = 400
+    min_pts = 4
+    # Curve indexed by k = min_pts .. n (length n - min_pts + 1):
+    # k = 4..9: steep signal drop from 5.0 down to 1.04
+    # k = 10..60: flat/bumpy noise plateau in [1.02, 1.06] (slightly above σ=1.0, within 2 SE = 0.10)
+    # k = 61..400: drops smoothly to 0.0
+    ks = np.arange(min_pts, n + 1)
+    curve = np.empty(len(ks), dtype=np.float64)
+    curve[:6] = np.linspace(5.0, 1.2, 6)  # k = 4..9
+    # k = 10..60: non-monotone noise plateau hovering near 1.03
+    plateau_len = 51
+    curve[6 : 6 + plateau_len] = 1.03 + 0.015 * np.sin(np.arange(plateau_len))
+    # k = 61..400: descends below σ
+    curve[6 + plateau_len :] = np.linspace(0.99, 0.0, len(ks) - 6 - plateau_len)
+
+    # _sq_error is indexed by number of removals r = n - k, so reverse curve and square it.
+    sq_err = (curve[::-1]) ** 2
+    r = Ranking(
+        n=n,
+        gaps=0,
+        intervals=0,
+        _required=np.arange(min_pts, dtype=np.int64),
+        _removed=np.arange(min_pts, n, dtype=np.int64),
+        _sq_error=sq_err,
+        _tau=np.empty(0),
+        _y=np.zeros(n),
+        _live=np.arange(n, dtype=np.int64),
+        _span=1.0,
+        _noise=1.0,
+        _size=n,
+        _offset=0.0,
+        _work_scale=1.0,
+    )
+    # Without rewind, e = sqrt(max(e_raw^2 - 1, 0)) stays >= 0.17 on the plateau until k=61 where e=0.
+    # At theta = 0.002, theta * (61 - 4 + 1) = 0.116 < 0.17, so first crossing is k0 = 61 (e_raw = 0.99).
+    # With 2 SE = 2 * 1.0 / sqrt(400) = 0.10, e_raw[61] + tol = 1.09, so rewind lands at k = 10 (start of plateau)!
+    k_rewound = r.count(error_per_point=0.002, noise_floor=True)
+    assert k_rewound == 10
+    # With noise_floor=False, no rewind happens (stops only when raw RMSE < theta * added).
+    k_no_floor = r.count(error_per_point=0.002, noise_floor=False)
+    assert k_no_floor > 61
+
+
+def test_trim_aad_overflow_and_exact_step_cdf():
+    """O(n) _trim_aad_scale matches exact weighted step-CDF and rank()/prune() stay finite on extreme floats."""
+    from signewton.prune._api import _trim_aad_scale
+
+    # 1. Differential check against reference argsort weighted step-CDF
+    rng = np.random.default_rng(2026)
+    for trial in range(40):
+        n = int(rng.integers(5, 400))
+        t = np.cumsum(rng.choice([0.0, 0.25, 1.0, 5.0], size=n, p=[0.1, 0.3, 0.4, 0.2]))
+        if t[-1] == t[0]:
+            t[-1] += 1.0
+        t = (t - t[0]) / (t[-1] - t[0])
+        if trial % 4 == 0:
+            x = rng.normal(0.0, 10.0, n)
+        elif trial % 4 == 1:
+            x = rng.choice([-5.0, 0.0, 0.0, 0.0, 10.0], size=n)
+        elif trial % 4 == 2:
+            x = np.zeros(n)
+            x[rng.integers(0, n, max(1, n // 200))] = 50.0
+        else:
+            x = rng.normal(100.0, 1.0, n)
+            x[rng.random(n) < 0.15] = np.nan
+            if np.sum(np.isfinite(x)) < 2 or np.nanmax(x) <= np.nanmin(x):
+                continue
+        lo, hi = float(np.nanmin(x)), float(np.nanmax(x))
+        med, scale = _trim_aad_scale(t, x, lo, hi)
+
+        # Reference O(n log n) argsort step-CDF
+        fin = np.isfinite(x)
+        w = np.zeros(n, dtype=np.float64)
+        both = fin[:-1] & fin[1:]
+        if both.any():
+            half_dt = 0.5 * np.where(both, np.diff(t), 0.0)
+            w[:-1] += half_dt
+            w[1:] += half_dt
+        xf, wf = x[fin], w[fin]
+        w_sum = float(wf.sum())
+        if not (w_sum > 0.0):
+            wf = np.ones(len(xf), dtype=np.float64)
+            w_sum = float(len(xf))
+        order = np.argsort(xf, kind="mergesort")
+        xs = xf[order]
+        ws = wf[order] / w_sum
+        cw = np.cumsum(ws)
+        cw[-1] = 1.0
+        ref_med = float(xs[int(np.searchsorted(cw, 0.5, side="left"))])
+        u_lo = np.concatenate(([0.0], cw[:-1]))
+        ov = np.maximum(0.0, np.minimum(cw, 0.99) - np.maximum(u_lo, 0.01))
+        abs_dev = np.abs(xs - ref_med)
+        ref_trim = float(np.dot(ov, abs_dev)) / 0.98
+        ref_scale = (
+            ref_trim if ref_trim > 0.0 else (float(np.dot(ws, abs_dev)) or (hi - lo))
+        )
+        assert med == ref_med
+        assert scale == pytest.approx(ref_scale, rel=1e-13, abs=1e-14)
+
+    # 2. Reproducer 1: ordinary unit-scale sine + single 1e160 outlier (previously overflowed d*d -> NaN)
+    n = 1000
+    t = np.linspace(0.0, 1.0, n)
+    x1 = np.sin(2 * np.pi * 5 * t)
+    x1[500] = 1e160
+    r1 = rank(t, x1)
+    assert np.isfinite(r1._span) and r1._span == pytest.approx(2.0 / np.pi, rel=0.05)
+    assert np.all(np.isfinite(r1.relative_rmse()[r1.min_points :]))
+    p1 = signewton.prune.prune(t, x1)
+    assert np.isfinite(p1.rmse) and np.isfinite(p1.max_error)
+    assert np.all(np.isfinite(p1.values))
+    p1_refit = signewton.prune.prune(t, x1, refit=True)
+    assert np.isfinite(p1_refit.rmse) and np.all(np.isfinite(p1_refit.values))
+
+    # 3. Reproducer 2: -1e308 + 1e300*sin(t) + single +1e308 outlier (previously 0.0 * inf = NaN)
+    x2 = -1e308 + 1e300 * np.sin(2 * np.pi * 5 * t)
+    x2[500] = 1e308
+    r2 = rank(t, x2)
+    assert np.isfinite(r2._span) and r2._span == pytest.approx(
+        1e300 * 2.0 / np.pi, rel=0.05
+    )
+    assert np.all(np.isfinite(r2.relative_rmse()[r2.min_points :]))
+    p2 = signewton.prune.prune(t, x2)
+    assert np.isfinite(p2.rmse) and np.isfinite(p2.max_error)
+    assert np.all(np.isfinite(p2.values))
+    p2_guard = signewton.prune.prune(t, x2, max_error=1e299)
+    assert np.isfinite(p2_guard.rmse) and p2_guard.max_error <= 1e299 * (1 + 1e-12)

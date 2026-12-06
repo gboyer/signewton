@@ -91,9 +91,10 @@ about the block, on purpose: exact read-back is what the intervals are for.
 
 **The noise floor** (`noise_floor=True`, the default). Lines through noisy samples leave about the
 noise's σ against them however many points are kept, until nearly all are, so the rmse pass on a
-quiet, noisy block keeps buying points that trace the noise: the range is a few σ, and the noise
-looks like signal relative to it. With the floor it stops on √(e² - σ²) instead of e, an estimate of
-the error against the signal under the noise. σ is computed by `signewton.codec`'s shared Rust noise
+quiet, noisy block keeps buying points that trace the noise: the block's scale is close to σ, and
+the noise looks like signal relative to it. With the floor it stops on √(e² - σ²) instead of e, an
+estimate of the error against the signal under the noise, and rewinds across any flat or
+non-monotone noise-floor plateau to the earliest count within 2σ/√n of the stopping RMSE. σ is computed by `signewton.codec`'s shared Rust noise
 estimator (`signewton_rs.estimate_noise`, wrapped in `signewton/prune/_noise.py`; `p.noise` reports it):
 regular-cadence series use 12th-order differences with whiteness gating, lower-subband anti-alias
 fallback, and a first-difference step cap, while irregular-cadence series use normalized second

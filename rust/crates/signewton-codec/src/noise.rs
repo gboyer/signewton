@@ -1175,8 +1175,8 @@ pub fn estimate_irregular_noise(
             is_valid =
                 (codes[diff_idx] | codes[diff_idx + 1] | codes[diff_idx + 2]) == CODE_ON_GRID;
         }
-        let before = ticks[diff_idx + 1] - ticks[diff_idx];
-        let after = ticks[diff_idx + 2] - ticks[diff_idx + 1];
+        let before = ticks[diff_idx + 1].saturating_sub(ticks[diff_idx]);
+        let after = ticks[diff_idx + 2].saturating_sub(ticks[diff_idx + 1]);
         is_valid &= before > lower && before < upper && after > lower && after < upper;
 
         let after_f = after as f64;
@@ -1227,9 +1227,9 @@ pub fn estimate_irregular_noise(
     let mut valid_pairs1 = 0.0f64;
     for i in 0..num_diffs.saturating_sub(1) {
         if weights[i] > 0.0 && weights[i + 1] > 0.0 {
-            let a = (ticks[i + 1] - ticks[i]) as f64;
-            let b = (ticks[i + 2] - ticks[i + 1]) as f64;
-            let c = (ticks[i + 3] - ticks[i + 2]) as f64;
+            let a = ticks[i + 1].saturating_sub(ticks[i]) as f64;
+            let b = ticks[i + 2].saturating_sub(ticks[i + 1]) as f64;
+            let c = ticks[i + 3].saturating_sub(ticks[i + 2]) as f64;
             let ab = a + b;
             let bc = b + c;
             let n_i = (ab * ab + a * a + b * b).sqrt();
@@ -1259,10 +1259,10 @@ pub fn estimate_irregular_noise(
     let mut cross2 = 0.0f64;
     for i in 0..num_diffs.saturating_sub(2) {
         if weights[i] > 0.0 && weights[i + 2] > 0.0 {
-            let a = (ticks[i + 1] - ticks[i]) as f64;
-            let b = (ticks[i + 2] - ticks[i + 1]) as f64;
-            let c = (ticks[i + 3] - ticks[i + 2]) as f64;
-            let d = (ticks[i + 4] - ticks[i + 3]) as f64;
+            let a = ticks[i + 1].saturating_sub(ticks[i]) as f64;
+            let b = ticks[i + 2].saturating_sub(ticks[i + 1]) as f64;
+            let c = ticks[i + 3].saturating_sub(ticks[i + 2]) as f64;
+            let d = ticks[i + 4].saturating_sub(ticks[i + 3]) as f64;
             let ab = a + b;
             let cd = c + d;
             let n_i = (ab * ab + a * a + b * b).sqrt();
@@ -1962,6 +1962,29 @@ mod tests {
         assert!(
             passed >= 18,
             "small-N irregular white noise recall too low: {passed}/{total}"
+        );
+    }
+
+    #[test]
+    fn irregular_wide_i64_gap_does_not_overflow() {
+        let mut rng = Rng::new(777);
+        let tail = 350usize;
+        let mut ticks = Vec::with_capacity(tail + 2);
+        ticks.push(i64::MIN + 1);
+        ticks.push(i64::MIN + 2);
+        let start = i64::MAX - (tail as i64 - 1);
+        for i in 0..tail {
+            ticks.push(start + i as i64);
+        }
+        let samples: Vec<f64> = (0..ticks.len()).map(|_| 1.5 * rng.normal()).collect();
+        let (sigma, rho) = estimate_series_noise(&samples, &ticks);
+        assert!(
+            rho > NOISE_GATE,
+            "expected wide-gap series to gate, rho={rho}"
+        );
+        assert!(
+            (sigma - 1.5).abs() < 0.35,
+            "expected sigma≈1.5, got {sigma}"
         );
     }
 }

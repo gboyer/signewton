@@ -13,7 +13,7 @@ import numpy.typing as npt
 
 from ._guard import errors_kernel, max_error_kernel
 from ._noise import noise
-from ._rank import rank_kernel, refine_kernel
+from ._rank import rank_kernel, refine_kernel, trim_aad_scale_kernel
 from ._refit import refit_kernel
 
 IntervalLike = float | np.timedelta64 | datetime.timedelta
@@ -86,16 +86,31 @@ class Ranking:
     intervals: int
     """How many are there for include_regular_intervals (beyond the block's first, last, minimum and
     maximum; a point that is both counts here, not in gaps)."""
-    _required: np.ndarray = field(repr=False)  # indices into the keepable points, as are the next two
+    _required: np.ndarray = field(
+        repr=False
+    )  # indices into the keepable points, as are the next two
     _removed: np.ndarray = field(repr=False)
-    _sq_error: np.ndarray = field(repr=False)  # [r]: relative mean squared error after r removals
+    _sq_error: np.ndarray = field(
+        repr=False
+    )  # [r]: mean squared error after r removals, in _work_scale² units
     _tau: np.ndarray = field(repr=False)  # empty when no removal costs anything
-    _y: np.ndarray = field(repr=False)  # centered and divided by the block's scale; non-finite as is
+    _y: np.ndarray = field(
+        repr=False
+    )  # centered and divided by _work_scale; non-finite as is
     _live: np.ndarray = field(repr=False)  # the keepable points' indices into the input
     _span: float = field(repr=False)  # the block's normalization scale (trim_aad_1%)
-    _noise: float = field(default=0.0, repr=False)  # the white-noise σ, relative to _span
-    _size: int = field(default=0, repr=False)  # the input's length, for the default error_per_point
-    _offset: float = field(default=0.0, repr=False)  # origin subtracted before dividing by _span
+    _noise: float = field(
+        default=0.0, repr=False
+    )  # the white-noise σ, relative to _span
+    _size: int = field(
+        default=0, repr=False
+    )  # the input's length, for the default error_per_point
+    _offset: float = field(
+        default=0.0, repr=False
+    )  # origin subtracted before dividing by _work_scale
+    _work_scale: float = field(
+        default=0.0, repr=False
+    )  # internal kernel scale (>= _span; caps |_y| <= 1e100)
 
     @property
     def noise(self) -> float:
@@ -128,9 +143,13 @@ class Ranking:
     def relative_rmse(self, k: int | None = None) -> float | np.ndarray:
         """Relative RMSE of keeping k points (min_points <= k <= n), or of every count as an array
         indexed by k (nan below min_points)."""
+        ratio = self._work_scale / self._span if self._span > 0.0 else 1.0
         if k is not None:
-            return float(np.sqrt(max(float(self._sq_error[self.n - self._clip(k)]), 0.0)))
-        e = np.sqrt(np.maximum(self._sq_error, 0.0))
+            return (
+                float(np.sqrt(max(float(self._sq_error[self.n - self._clip(k)]), 0.0)))
+                * ratio
+            )
+        e = np.sqrt(np.maximum(self._sq_error, 0.0)) * ratio
         out = np.full(self.n + 1, np.nan)
         out[self.min_points :] = e[::-1]
         return out
@@ -139,7 +158,9 @@ class Ranking:
         """Sorted indices of the k most significant points (k is clipped to [min_points, n])."""
         return np.asarray(self._live[self._top(k)])
 
-    def count(self, error_per_point: float | None = None, noise_floor: bool = True) -> int:
+    def count(
+        self, error_per_point: float | None = None, noise_floor: bool = True
+    ) -> int:
         """The first count k where the relative RMSE falls below error_per_point times the points added
         beyond the required ones: where the error left and the points spent, at that exchange rate,
         meet. More points for a complex block, fewer for a simple one, sublinearly; a fixed rate hardly
@@ -150,16 +171,30 @@ class Ranking:
         noise_floor: read the RMSE as √(e² - σ²), σ the estimated white noise (`noise`): an estimate of
         the error against the signal under the noise, so points that only trace the noise aren't
         bought. Lines through noisy samples leave about σ against them however many are kept, until
-        nearly all are."""
+        nearly all are; once the curve crosses the threshold, count() also rewinds across any flat or
+        non-monotone noise-floor plateau to the earliest count within 2σ/√n of the stopping RMSE."""
         if error_per_point is None:
             error_per_point = default_error_per_point(self._size)
         if not error_per_point >= 0:
             raise ValueError("error_per_point must be non-negative (0 to inf)")
-        e = self.relative_rmse()[self.min_points :]
+        e_raw = self.relative_rmse()[self.min_points :]
         if noise_floor and self._noise > 0:
-            e = np.sqrt(np.maximum(e * e - self._noise * self._noise, 0.0))
+            above = e_raw > self._noise
+            ratio = np.where(above, self._noise / np.where(above, e_raw, 1.0), 1.0)
+            e = np.where(
+                above, e_raw * np.sqrt(np.maximum(1.0 - ratio * ratio, 0.0)), 0.0
+            )
+        else:
+            e = e_raw
         ok = np.flatnonzero(e < error_per_point * np.arange(1, len(e) + 1))
-        return self.min_points + int(ok[0]) if len(ok) else self.n
+        if not len(ok):
+            return self.n
+        idx = int(ok[0])
+        if noise_floor and self._noise > 0 and idx > 0:
+            # Rewind across flat/dipping noise-floor plateaus within 2 SE of the σ estimate.
+            tol = 2.0 * self._noise / float(np.sqrt(max(self._size, 1)))
+            idx = int(np.flatnonzero(e_raw[: idx + 1] <= e_raw[idx] + tol)[0])
+        return self.min_points + idx
 
     def refine(self, keep: npt.ArrayLike, passes: int = 2) -> np.ndarray:
         """keep (sorted indices of at least the required points) with each other point moved to where
@@ -171,15 +206,20 @@ class Ranking:
         """Relative time-weighted RMSE of any sorted subset that includes the required points."""
         return self.errors(keep)[0]
 
-    def errors(self, keep: npt.ArrayLike, values: np.ndarray | None = None) -> tuple[float, float]:
+    def errors(
+        self, keep: npt.ArrayLike, values: np.ndarray | None = None
+    ) -> tuple[float, float]:
         """(time-weighted RMSE, largest deviation of any point) of the kept points' lines, at `values`
         (from refit()) or their samples, relative to the block's scale (1%-trimmed time-weighted
         mean absolute deviation from the median)."""
         local = self._local(keep)
         if not len(self._tau):
             return 0.0, 0.0
-        sq, worst = errors_kernel(self._tau, self._y, local, self._y[local] if values is None else values)
-        return float(np.sqrt(sq)), float(worst)
+        sq, worst = errors_kernel(
+            self._tau, self._y, local, self._y[local] if values is None else values
+        )
+        ratio = self._work_scale / self._span if self._span > 0.0 else 1.0
+        return float(np.sqrt(sq)) * ratio, float(worst) * ratio
 
     def select(
         self,
@@ -189,7 +229,9 @@ class Ranking:
         noise_floor: bool = True,
     ) -> tuple[np.ndarray, bool]:
         """(the sorted indices prune() keeps, whether the rmse pass kept all it asked for)."""
-        keep, rmse_met = self._select(error_per_point, max_points, max_error, noise_floor)
+        keep, rmse_met = self._select(
+            error_per_point, max_points, max_error, noise_floor
+        )
         return np.asarray(self._live[keep]), rmse_met
 
     def refit(self, keep: npt.ArrayLike) -> np.ndarray:
@@ -233,12 +275,14 @@ class Ranking:
     ) -> tuple[np.ndarray, bool]:
         cap = self.n if max_points is None else int(max_points)
         wanted = self.count(error_per_point, noise_floor)
-        if self.min_points > cap:  # the gaps alone exceed it: they win, and nothing is added
+        if (
+            self.min_points > cap
+        ):  # the gaps alone exceed it: they win, and nothing is added
             return self._required, wanted == self.min_points
         k = min(wanted, cap)
         if max_error is None or not len(self._tau):
             return self._refine(self._top(k)), k == wanted
-        tol = max_error / self._span
+        tol = max_error / self._work_scale
 
         def build(k: int) -> np.ndarray:
             return max_error_kernel(self._tau, self._y, self._refine(self._top(k)), tol)
@@ -266,7 +310,9 @@ class Ranking:
         fits in cap points (a bisection to 0.1%; its count isn't quite monotone in the tolerance): about
         the tightest bound on every point's error the cap allows."""
         base = self._required
-        hi = errors_kernel(self._tau, self._y, base, self._y[base])[1]  # the pass adds nothing at this bound
+        hi = errors_kernel(self._tau, self._y, base, self._y[base])[
+            1
+        ]  # the pass adds nothing at this bound
         best = base
         lo = tol if tol > 0 else hi * 1e-12
         while hi > lo * 1.001:
@@ -290,7 +336,9 @@ def _offsets(times: npt.ArrayLike, n: int) -> np.ndarray:
         dt = np.diff(t)
         if np.any(dt < 0):
             raise ValueError("times must be non-decreasing")
-        return np.concatenate(([0.0], np.cumsum(dt, dtype=np.float64)))  # exact steps, no int64 overflow
+        return np.concatenate(
+            ([0.0], np.cumsum(dt, dtype=np.float64))
+        )  # exact steps, no int64 overflow
     tau = np.asarray(t, dtype=np.float64)
     if n and (not np.all(np.isfinite(tau)) or np.any(np.diff(tau) < 0)):
         raise ValueError("times must be finite and non-decreasing")
@@ -303,21 +351,29 @@ def _interval_ids(t: np.ndarray, interval: IntervalLike) -> np.ndarray:
     times, a number in the times' units otherwise."""
     if t.dtype.kind in "mM":
         if not isinstance(interval, (np.timedelta64, datetime.timedelta)):
-            raise TypeError("include_regular_intervals must be a timedelta64 for datetime64 or timedelta64 times")
+            raise TypeError(
+                "include_regular_intervals must be a timedelta64 for datetime64 or timedelta64 times"
+            )
         step = np.timedelta64(interval)
         if np.datetime_data(step.dtype)[0] in ("Y", "M"):
-            raise ValueError("include_regular_intervals can't be in months or years: they aren't one length")
+            raise ValueError(
+                "include_regular_intervals can't be in months or years: they aren't one length"
+            )
         if not step > np.timedelta64(0, "s"):
             raise ValueError("include_regular_intervals must be positive")
         if t.dtype.kind == "M":
             t = t - np.datetime64("1970-01-01").astype(t.dtype)
         return np.asarray(t // step)
     if isinstance(interval, (np.timedelta64, datetime.timedelta)):
-        raise TypeError("include_regular_intervals must be a number, in the times' units, for numeric times")
+        raise TypeError(
+            "include_regular_intervals must be a number, in the times' units, for numeric times"
+        )
     if not (np.isfinite(interval) and interval > 0):
         raise ValueError("include_regular_intervals must be finite and positive")
     if t.dtype.kind in "iu" and float(interval).is_integer():
-        interval = int(interval)  # exact: float64 can't tell nanoseconds apart at epoch scale (3.6e12 for an hour)
+        interval = int(
+            interval
+        )  # exact: float64 can't tell nanoseconds apart at epoch scale (3.6e12 for an hour)
     return np.asarray(np.floor_divide(t, interval))
 
 
@@ -328,7 +384,9 @@ def _first(groups: np.ndarray) -> np.ndarray:
     return np.flatnonzero(np.concatenate(([True], groups[1:] != groups[:-1])))
 
 
-def _interval_points(t: np.ndarray, x: np.ndarray, live: np.ndarray, interval: IntervalLike) -> np.ndarray:
+def _interval_points(
+    t: np.ndarray, x: np.ndarray, live: np.ndarray, interval: IntervalLike
+) -> np.ndarray:
     """Indices into the input of each regular interval's first keepable point and first minimum and
     maximum of its finite values. O(n)."""
     ids = _interval_ids(t, interval)
@@ -344,49 +402,27 @@ def _interval_points(t: np.ndarray, x: np.ndarray, live: np.ndarray, interval: I
     return np.concatenate(out)
 
 
-def _trim_aad_scale(tau_live: np.ndarray, x_live: np.ndarray, fallback_span: float) -> tuple[float, float]:
+def _trim_aad_scale(
+    tau_live: np.ndarray, x_live: np.ndarray, lo: float, hi: float
+) -> tuple[float, float]:
     """Return (median, scale) for finite values in x_live using trapezoidal time weights on finite
     segments.
 
     scale is the 1%-trimmed time-weighted mean absolute deviation from the weighted median:
     (1 / 0.98) * integral_{0.01}^{0.99} |Q(u) - med| du. Falls back to untrimmed time-weighted AAD
     when the trimmed integral is 0 (e.g. a flat signal with a brief pulse < 1% of the duration), and
-    finally to fallback_span if all non-median values have zero time weight.
+    finally to the span (half-scaled if hi - lo overflows float64) if all non-median values have zero
+    time weight.
     """
-    fin = np.isfinite(x_live)
-    w = np.zeros(len(x_live), dtype=np.float64)
-    both = fin[:-1] & fin[1:]
-    if both.any():
-        half_dt = 0.5 * np.where(both, np.diff(tau_live), 0.0)
-        w[:-1] += half_dt
-        w[1:] += half_dt
-    xf = x_live[fin]
-    wf = w[fin]
-    w_sum = float(wf.sum())
-    if not (w_sum > 0.0):
-        wf = np.ones(len(xf), dtype=np.float64)
-        w_sum = float(len(xf))
-    order = np.argsort(xf, kind="mergesort")
-    xs = xf[order]
-    ws = wf[order] / w_sum
-    cw = np.cumsum(ws)
-    cw[-1] = 1.0
-    med = float(xs[int(np.searchsorted(cw, 0.5, side="left"))])
-    u_lo = np.empty_like(cw)
-    u_lo[0] = 0.0
-    u_lo[1:] = cw[:-1]
-    ov = np.maximum(0.0, np.minimum(cw, 0.99) - np.maximum(u_lo, 0.01))
-    abs_dev = np.abs(xs - med)
-    trim_aad = float(np.dot(ov, abs_dev)) / 0.98
-    if trim_aad > 0.0:
-        return med, trim_aad
-    aad = float(np.dot(ws, abs_dev))
-    if aad > 0.0:
-        return med, aad
-    return med, float(fallback_span)
+    med, scale = trim_aad_scale_kernel(tau_live, x_live, lo, hi)
+    return float(med), float(scale)
 
 
-def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals: IntervalLike | None = None) -> Ranking:
+def rank(
+    times: npt.ArrayLike,
+    values: npt.ArrayLike,
+    include_regular_intervals: IntervalLike | None = None,
+) -> Ranking:
     """Rank the points (times[i], values[i]) of a series read as straight lines between them.
 
     times: non-decreasing, datetime64 or numbers (repeated times are allowed: a vertical step).
@@ -402,7 +438,9 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
     tau = _offsets(times, n)
 
     finite = np.isfinite(x)
-    base = np.zeros(n, bool)  # first, last, minimum, maximum (and each regular interval's below)
+    base = np.zeros(
+        n, bool
+    )  # first, last, minimum, maximum (and each regular interval's below)
     if n:
         base[[0, n - 1]] = True
     lo = hi = 0.0
@@ -416,7 +454,9 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
     else:
         kind = np.where(finite, 0, np.where(np.isnan(x), 1, np.where(x > 0, 2, 3)))
         start = ~finite
-        start[1:] &= kind[1:] != kind[:-1]  # each gap's first point, and where it changes between nan and ±inf
+        start[1:] &= (
+            kind[1:] != kind[:-1]
+        )  # each gap's first point, and where it changes between nan and ±inf
         near = np.zeros(n, bool)  # the finite points just before and after a gap
         near[:-1] |= finite[:-1] & ~finite[1:]
         near[1:] |= finite[1:] & ~finite[:-1]
@@ -429,7 +469,9 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
     intervals = 0
     if include_regular_intervals is not None:
         block = base.copy()
-        base[_interval_points(np.asarray(times), x, live, include_regular_intervals)] = True
+        base[
+            _interval_points(np.asarray(times), x, live, include_regular_intervals)
+        ] = True
         intervals = int(np.count_nonzero(base & ~block))
     if every:
         req = base
@@ -458,9 +500,16 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
             _size=n,
         )
     t = (tau[live] - tau[live[0]]) / duration
-    med, scale = _trim_aad_scale(t, x[live], hi - lo)
-    y = (x[live] - med) / scale
-    order, delta = rank_kernel(t, y if every else np.where(np.isfinite(y), y, 0.0), ~req)
+    med, scale = _trim_aad_scale(t, x[live], lo, hi)
+    half_dev = max(abs(0.5 * hi - 0.5 * med), abs(0.5 * lo - 0.5 * med))
+    work_scale = max(scale, half_dev * 2e-100)
+    if np.isfinite(hi - lo):
+        y = (x[live] - med) / work_scale
+    else:
+        y = (0.5 * x[live] - 0.5 * med) / (0.5 * work_scale)
+    order, delta = rank_kernel(
+        t, y if every else np.where(np.isfinite(y), y, 0.0), ~req
+    )
     return Ranking(
         m,
         gaps,
@@ -472,9 +521,10 @@ def rank(times: npt.ArrayLike, values: npt.ArrayLike, include_regular_intervals:
         y,
         live,
         scale,
-        noise(times, tau, (x - med) / scale),
+        noise(times, tau, x) / scale,
         n,
         med,
+        work_scale,
     )
 
 
@@ -506,9 +556,11 @@ def prune(
         scaled by the length, it keeps about the same density in long blocks as in short ones, but
         fewer points per hour at a slower sampling rate.
     noise_floor: the rmse pass reads its RMSE above the input's white noise, √(rmse² - σ²) with σ
-        estimated by signewton.codec's shared noise-floor estimator (`noise` of the result), so it
-        doesn't keep points that only trace the noise: a quiet block of noise keeps about a tenth as
-        many. Smooth and quantized signals hardly change (σ is about 0). Only on raw scans: σ is 0
+        estimated by signewton.codec's shared noise-floor estimator (`noise` of the result), and
+        rewinds across any flat or non-monotone noise-floor plateau within 2σ/√n of the stopping
+        RMSE, so it doesn't keep points that only trace the noise: a quiet block of noise keeps
+        about a tenth as many. Smooth and quantized signals hardly change (σ is about 0). Only on
+        raw scans: σ is 0
         (no floor) unless intervals follow a scan cadence (at least 90% one-scan intervals, or
         symmetric clock jitter up to ~50%), so a swinging-door or deadband archive, whose points
         look like noise but aren't, is left alone; pass False for an archive on a regular grid (an
@@ -550,7 +602,9 @@ def prune(
     x = np.asarray(values, dtype=np.float64)
     r = rank(t, x, include_regular_intervals)
     if max_points is not None and max_points < min(4, len(x)):
-        raise ValueError("max_points must be at least 4 (the first, last, minimum and maximum points)")
+        raise ValueError(
+            "max_points must be at least 4 (the first, last, minimum and maximum points)"
+        )
     if max_error is not None and not (np.isfinite(max_error) and max_error >= 0):
         raise ValueError("max_error must be finite and non-negative")
     keep, rmse_met = r._select(error_per_point, max_points, max_error, noise_floor)
@@ -564,9 +618,9 @@ def prune(
             fixed[r._required] = True
             c = refit_kernel(r._tau, r._y, keep, fixed)
             free = ~fixed[keep]
-            out[free] = r._offset + c[free] * r._span
+            out[free] = r._offset + c[free] * r._work_scale
         sq, worst = errors_kernel(r._tau, r._y, keep, c)
-        rmse, worst = np.sqrt(sq) * r._span, worst * r._span
+        rmse, worst = np.sqrt(sq) * r._work_scale, worst * r._work_scale
     max_error_met = max_error is None or worst <= max_error * (1 + 1e-12)
     max_points_met = max_points is None or len(idx) <= max_points
     if not max_points_met:
@@ -585,4 +639,13 @@ def prune(
                 "pass keeps about half the points or more",
                 stacklevel=2,
             )
-    return Pruned(t[idx], out, r.noise, float(rmse), float(worst), rmse_met, max_error_met, max_points_met)
+    return Pruned(
+        t[idx],
+        out,
+        r.noise,
+        float(rmse),
+        float(worst),
+        rmse_met,
+        max_error_met,
+        max_points_met,
+    )

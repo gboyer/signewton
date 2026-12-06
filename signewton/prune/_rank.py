@@ -23,7 +23,9 @@ from numba import njit
 
 
 @njit(cache=True, inline="always")
-def _chord_error(L: float, Suu: float, Sww: float, Suw: float, du: float, dw: float) -> float:
+def _chord_error(
+    L: float, Suu: float, Sww: float, Suw: float, du: float, dw: float
+) -> float:
     """∫(w - s u)² over a span whose chord rises dw over du; 0 for a span of no duration."""
     if du <= 0.0:
         return 0.0
@@ -44,7 +46,9 @@ def _less(ka: float, ia: int, kb: float, ib: int) -> bool:
 
 
 @njit(cache=True, inline="always")
-def _sift_up(hk: np.ndarray, hi: np.ndarray, pos: np.ndarray, k: int, ck: float, ci: int) -> None:
+def _sift_up(
+    hk: np.ndarray, hi: np.ndarray, pos: np.ndarray, k: int, ck: float, ci: int
+) -> None:
     """Place the entry (ck, ci) at or above slot k."""
     while k > 0:
         par = (k - 1) // _D
@@ -60,7 +64,15 @@ def _sift_up(hk: np.ndarray, hi: np.ndarray, pos: np.ndarray, k: int, ck: float,
 
 
 @njit(cache=True, inline="always")
-def _sift_down(hk: np.ndarray, hi: np.ndarray, pos: np.ndarray, k: int, ck: float, ci: int, size: int) -> None:
+def _sift_down(
+    hk: np.ndarray,
+    hi: np.ndarray,
+    pos: np.ndarray,
+    k: int,
+    ck: float,
+    ci: int,
+    size: int,
+) -> None:
     """Place the entry (ck, ci) at or below slot k."""
     while True:
         c = _D * k + 1
@@ -82,25 +94,33 @@ def _sift_down(hk: np.ndarray, hi: np.ndarray, pos: np.ndarray, k: int, ck: floa
 
 
 @njit(cache=True, inline="always")
-def _merged_error(tau: np.ndarray, y: np.ndarray, M: np.ndarray, p: int, i: int, q: int) -> float:
+def _merged_error(
+    tau: np.ndarray, y: np.ndarray, M: np.ndarray, p: int, i: int, q: int
+) -> float:
     """Error of the chord p -> q over the segments p -> i and i -> q merged (without merging them)."""
     a = tau[i] - tau[p]
     b = y[i] - y[p]
     suu = M[p, _SUU] + M[i, _SUU] + 2.0 * a * M[i, _SU] + a * a * M[i, _L]
     sww = M[p, _SWW] + M[i, _SWW] + 2.0 * b * M[i, _SW] + b * b * M[i, _L]
     suw = M[p, _SUW] + M[i, _SUW] + a * M[i, _SW] + b * M[i, _SU] + a * b * M[i, _L]
-    return _chord_error(M[p, _L] + M[i, _L], suu, sww, suw, tau[q] - tau[p], y[q] - y[p])
+    return _chord_error(
+        M[p, _L] + M[i, _L], suu, sww, suw, tau[q] - tau[p], y[q] - y[p]
+    )
 
 
 @njit(cache=True)
-def rank_kernel(tau: np.ndarray, y: np.ndarray, removable: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def rank_kernel(
+    tau: np.ndarray, y: np.ndarray, removable: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Remove the removable points one at a time, always the one whose removal adds the least
     error (ties: the lower index). Returns the points in removal order and what each removal
     added to the integrated squared error (it can be negative: a chord can fit better than the
     two it replaces). tau must be non-decreasing; y finite wherever a removable point or its
     neighbours are."""
     n = len(tau)
-    M = np.zeros((n, 8))  # each current segment's row, indexed by its left end (the last column pads)
+    M = np.zeros(
+        (n, 8)
+    )  # each current segment's row, indexed by its left end (the last column pads)
     prv = np.empty(n, np.int64)
     nxt = np.empty(n, np.int64)
     for j in range(n):
@@ -122,7 +142,9 @@ def rank_kernel(tau: np.ndarray, y: np.ndarray, removable: np.ndarray) -> tuple[
     size = 0
     for i in range(1, n - 1):
         if removable[i]:
-            hk[size] = _merged_error(tau, y, M, i - 1, i, i + 1) - M[i - 1, _ERR] - M[i, _ERR]
+            hk[size] = (
+                _merged_error(tau, y, M, i - 1, i, i + 1) - M[i - 1, _ERR] - M[i, _ERR]
+            )
             hi[size] = i
             pos[i] = size
             size += 1
@@ -150,13 +172,19 @@ def rank_kernel(tau: np.ndarray, y: np.ndarray, removable: np.ndarray) -> tuple[
         M[p, _SU] += Sui + a * Li
         M[p, _SW] += Swi + b * Li
         M[p, _L] += Li
-        M[p, _ERR] = _chord_error(M[p, _L], M[p, _SUU], M[p, _SWW], M[p, _SUW], tau[q] - tau[p], y[q] - y[p])
+        M[p, _ERR] = _chord_error(
+            M[p, _L], M[p, _SUU], M[p, _SWW], M[p, _SUW], tau[q] - tau[p], y[q] - y[p]
+        )
         nxt[p] = q
         prv[q] = p
         for j in (p, q):
             k = pos[j]
             if k >= 0:
-                key = _merged_error(tau, y, M, prv[j], j, nxt[j]) - M[prv[j], _ERR] - M[j, _ERR]
+                key = (
+                    _merged_error(tau, y, M, prv[j], j, nxt[j])
+                    - M[prv[j], _ERR]
+                    - M[j, _ERR]
+                )
                 if _less(key, j, hk[k], j):
                     _sift_up(hk, hi, pos, k, key, j)
                 else:
@@ -165,7 +193,9 @@ def rank_kernel(tau: np.ndarray, y: np.ndarray, removable: np.ndarray) -> tuple[
 
 
 @njit(cache=True)
-def chord_errors(tau: np.ndarray, y: np.ndarray, a: int, b: int, out: np.ndarray, forward: bool) -> None:
+def chord_errors(
+    tau: np.ndarray, y: np.ndarray, a: int, b: int, out: np.ndarray, forward: bool
+) -> None:
     """out[m - a] = error of the chord a -> m for every m in (a, b] (forward), or of m -> b for every
     m in [a, b) (backward), accumulating the moments one input segment at a time."""
     L = Su = Sw = Suu = Sww = Suw = 0.0
@@ -173,7 +203,9 @@ def chord_errors(tau: np.ndarray, y: np.ndarray, a: int, b: int, out: np.ndarray
     anchor = a if forward else b
     m = a + 1 if forward else b - 1
     while a <= m <= b:
-        last = m - step  # the segment last -> m, entered at the anchor's local coordinates
+        last = (
+            m - step
+        )  # the segment last -> m, entered at the anchor's local coordinates
         h = abs(tau[m] - tau[last])
         u0 = abs(tau[last] - tau[anchor])
         w0 = y[last] - y[anchor]
@@ -184,12 +216,16 @@ def chord_errors(tau: np.ndarray, y: np.ndarray, a: int, b: int, out: np.ndarray
         Suu += h * (u0 * u0 + u0 * h + h * h / 3.0)
         Sww += h * (w0 * w0 + w0 * d + d * d / 3.0)
         Suw += h * (u0 * w0 + (u0 * d + w0 * h) / 2.0 + h * d / 3.0)
-        out[m - a] = _chord_error(L, Suu, Sww, Suw, abs(tau[m] - tau[anchor]), y[m] - y[anchor])
+        out[m - a] = _chord_error(
+            L, Suu, Sww, Suw, abs(tau[m] - tau[anchor]), y[m] - y[anchor]
+        )
         m += step
 
 
 @njit(cache=True)
-def refine_kernel(tau: np.ndarray, y: np.ndarray, keep: np.ndarray, fixed: np.ndarray, passes: int) -> int:
+def refine_kernel(
+    tau: np.ndarray, y: np.ndarray, keep: np.ndarray, fixed: np.ndarray, passes: int
+) -> int:
     """Move each kept point that isn't fixed to the position between its kept neighbours where the two
     chords fit best, in order, for up to `passes` passes (fewer if nothing moves). Each move can only
     lower the error. keep is sorted and modified in place; returns the number of passes made."""
@@ -219,3 +255,160 @@ def refine_kernel(tau: np.ndarray, y: np.ndarray, keep: np.ndarray, fixed: np.nd
         if not moved:
             return p + 1
     return passes
+
+
+@njit(cache=True)
+def _weighted_quantile_inplace(xs: np.ndarray, ws: np.ndarray, target: float) -> float:
+    """O(n) 3-way weighted quickselect in place on (xs, ws) with sum(ws) == 1, returning inf{x : F(x) >= target}."""
+    lo = 0
+    hi = len(xs) - 1
+    acc = 0.0
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        # Median-of-3 pivot selection to avoid worst-case splits on structured inputs.
+        a, b, c = xs[lo], xs[mid], xs[hi]
+        if a <= b:
+            pivot = b if b <= c else (a if a >= c else c)
+        else:
+            pivot = a if a <= c else (b if b >= c else c)
+        lt = lo
+        i = lo
+        gt = hi
+        w_lt = 0.0
+        w_eq = 0.0
+        while i <= gt:
+            v = xs[i]
+            if v < pivot:
+                w_lt += ws[i]
+                xs[lt], xs[i] = xs[i], xs[lt]
+                ws[lt], ws[i] = ws[i], ws[lt]
+                lt += 1
+                i += 1
+            elif v > pivot:
+                xs[i], xs[gt] = xs[gt], xs[i]
+                ws[i], ws[gt] = ws[gt], ws[i]
+                gt -= 1
+            else:
+                w_eq += ws[i]
+                i += 1
+        if target < acc + w_lt or (target == acc + w_lt and target == 0.0):
+            hi = lt - 1
+        elif target > acc + w_lt + w_eq and gt < hi:
+            acc += w_lt + w_eq
+            lo = gt + 1
+        else:
+            if target <= acc + w_lt and lt > lo:
+                hi = lt - 1
+            else:
+                return float(pivot)
+    return float(xs[lo])
+
+
+@njit(cache=True)
+def trim_aad_scale_kernel(
+    tau_live: np.ndarray, x_live: np.ndarray, lo: float, hi: float
+) -> tuple[float, float]:
+    """O(n) weighted median and 1%-trimmed time-weighted AAD scale on finite segments of x_live.
+
+    Uses half-scaled differences whenever hi - lo overflows float64 so |v - med| never produces inf or
+    0.0 * inf = NaN.
+    """
+    span = hi - lo
+    half_scale = not np.isfinite(span)
+    fallback_span = (0.5 * hi - 0.5 * lo) if half_scale else span
+
+    n = len(x_live)
+    m = 0
+    for i in range(n):
+        if np.isfinite(x_live[i]):
+            m += 1
+    if m == 0:
+        return 0.0, fallback_span
+
+    xs = np.empty(m, np.float64)
+    ws = np.zeros(m, np.float64)
+    w_sum = 0.0
+    k = 0
+    prev_fin = False
+    for i in range(n):
+        fin = np.isfinite(x_live[i])
+        if fin:
+            xs[k] = x_live[i]
+            if prev_fin:
+                h = 0.5 * (tau_live[i] - tau_live[i - 1])
+                ws[k - 1] += h
+                ws[k] += h
+                w_sum += 2.0 * h
+            k += 1
+        prev_fin = fin
+    if not (w_sum > 0.0):
+        inv = 1.0 / m
+        for j in range(m):
+            ws[j] = inv
+    else:
+        # Compact strictly positive weights so zero-weight points cannot sit on CDF flats.
+        pos = 0
+        inv = 1.0 / w_sum
+        for j in range(m):
+            if ws[j] > 0.0:
+                xs[pos] = xs[j]
+                ws[pos] = ws[j] * inv
+                pos += 1
+        m = pos
+        xs = xs[:m]
+        ws = ws[:m]
+
+    q50 = _weighted_quantile_inplace(xs, ws, 0.50)
+    q01 = _weighted_quantile_inplace(xs, ws, 0.01)
+    q99 = _weighted_quantile_inplace(xs, ws, 0.99)
+
+    if q01 < q99:
+        w_le_01 = 0.0
+        w_lt_99 = 0.0
+        mid_sum = 0.0
+        if half_scale:
+            for j in range(m):
+                v = xs[j]
+                w = ws[j]
+                if v <= q01:
+                    w_le_01 += w
+                elif v < q99:
+                    w_lt_99 += w
+                    mid_sum += w * abs(0.5 * v - 0.5 * q50)
+            w_lt_99 += w_le_01
+            trim_num = (
+                mid_sum
+                + max(0.0, w_le_01 - 0.01) * abs(0.5 * q01 - 0.5 * q50)
+                + max(0.0, 0.99 - w_lt_99) * abs(0.5 * q99 - 0.5 * q50)
+            )
+            trim_aad = 2.0 * (trim_num / 0.98)
+        else:
+            for j in range(m):
+                v = xs[j]
+                w = ws[j]
+                if v <= q01:
+                    w_le_01 += w
+                elif v < q99:
+                    w_lt_99 += w
+                    mid_sum += w * abs(v - q50)
+            w_lt_99 += w_le_01
+            trim_num = (
+                mid_sum
+                + max(0.0, w_le_01 - 0.01) * abs(q01 - q50)
+                + max(0.0, 0.99 - w_lt_99) * abs(q99 - q50)
+            )
+            trim_aad = trim_num / 0.98
+        if np.isfinite(trim_aad) and trim_aad > 0.0:
+            return q50, trim_aad
+
+    aad = 0.0
+    if half_scale:
+        for j in range(m):
+            aad += ws[j] * abs(0.5 * xs[j] - 0.5 * q50)
+        aad *= 2.0
+    else:
+        for j in range(m):
+            aad += ws[j] * abs(xs[j] - q50)
+    if np.isfinite(aad) and aad > 0.0:
+        return q50, aad
+    return q50, fallback_span
