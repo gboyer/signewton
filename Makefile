@@ -1,4 +1,4 @@
-.PHONY: help init datasets public-bench public-report series-report pipeline-report test test-public check check-rust fuzz-smoke
+.PHONY: help init datasets public-bench public-report series-report pipeline-report grid-report test test-public check check-rust fuzz-smoke
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -23,6 +23,9 @@ series-report: ## Render experimental/report/series.html and series-*.svg from b
 
 pipeline-report: ## Render experimental/report/pipeline.html and pipeline-*.svg (All Together)
 	cd experimental && uv run python make_pipeline_report.py
+
+grid-report: ## Render experimental/report/grid.html and grid-*.svg (Adaptive Grid Resampling)
+	cd experimental && uv run python make_grid_report.py
 
 test: ## Run offline unit test suite (excludes public_data)
 	uv run pytest

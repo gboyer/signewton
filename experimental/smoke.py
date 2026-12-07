@@ -7,14 +7,14 @@ layout change in the package fails CI here instead of when the report is next re
     uv run --project experimental python experimental/smoke.py
 """
 
-import numpy as np
-import signewton.codec
-import signewton.prune
-
 import make_series_report
 import make_time_report
+import numpy as np
 from tslab.flux.adapters import FluxCodec, ideal_quantum
 from tslab.prune import baselines
+
+import signewton.codec
+import signewton.prune
 
 
 def main():
@@ -58,6 +58,12 @@ def main():
     assert len(p) <= 50 and len(baselines.visvalingam_whyatt(t, x, 20, r.required)) == 20
     from tslab.prune import rules  # noqa: E402
     assert all(r.min_points <= k <= r.n for k in (rules.rmse(r, 0.05), rules.geomean_noisy(r, 30, 0.01), rules.knee(r, 0.25)))
+
+    from grid_resample.algorithms import biased_prune, full_tree  # noqa: E402
+    gr_ft = full_tree(t, x, operator="interp", max_points=40)
+    gr_bp = biased_prune(t, x, operator="l2_refit", max_points=40)
+    assert 2 <= len(gr_ft) <= 40 and 2 <= len(gr_bp) <= 40
+
     print("experimental smoke test passed")
 
 
