@@ -8,8 +8,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use pyo3::IntoPyObjectExt;
 use signewton_codec::api::{
-    check_absolute_tolerance, time_block_sizes_ticks, DiffOrders, Effort, EncodeOptions, Grids,
-    Params, TimeUnit,
+    check_absolute_tolerance, decode_group as codec_decode_group, time_block_sizes_ticks,
+    DecodedGroup as CodecDecodedGroup, DiffOrders, Effort, EncodeOptions, Grids, Params, TimeUnit,
 };
 use signewton_codec::encoder::EncodeParams;
 use signewton_codec::format::MAX_BLOCK_LEN;
@@ -20,8 +20,8 @@ use signewton_prune::noise::{
     estimate_prune_noise_f64, estimate_prune_noise_i64, estimate_prune_noise_u64,
 };
 use signewton_prune::pipeline::{
-    prune_indices_for_codec, PipelineError, PipelineOptions, DEFAULT_CODEC_TOLERANCE_RATIO,
-    DEFAULT_MAX_ERROR_CODEC_FRACTION,
+    measure_codec_vertex_overshoot, prune_indices_for_codec, PipelineError, PipelineOptions,
+    DEFAULT_CODEC_TOLERANCE_RATIO, DEFAULT_MAX_ERROR_CODEC_FRACTION,
 };
 use signewton_prune::rank::refine_kernel;
 use signewton_prune::refit::refit_kernel;
@@ -555,7 +555,7 @@ fn prune_noise_f64(
     Ok(py.detach(|| estimate_prune_noise_f64(times, tau, y)))
 }
 
-type PruneDiagTuple = (f64, usize, usize, usize, usize, usize, f64, bool);
+type PruneDiagTuple = (f64, usize, usize, usize, usize, usize, f64, bool, f64, f64);
 
 type PruneEncodeTaggedPy<'py> = (
     EncodedGroupPy<'py>,
@@ -679,7 +679,7 @@ fn prune_encode_group<'py>(
         max_error_codec_fraction,
     };
 
-    let (enc, pruned) = py
+    let (enc, pruned, overshoot) = py
         .detach(|| -> Result<_, PipelineError> {
             let (pruned, tol) =
                 prune_indices_for_codec(ticks, values, &prune_opts, &pipeline_opts)?;
@@ -692,17 +692,43 @@ fn prune_encode_group<'py>(
             if let Some(ref t) = tag {
                 encode_opts = encode_opts.with_tag(t.as_str());
             }
-            let enc = match fixed_block_len {
-                Some(bl) => signewton_codec::encode_group(&pruned.values, bl, &encode_opts)?,
+            let (enc, block_sizes_usize): (_, Vec<usize>) = match fixed_block_len {
+                Some(bl) => {
+                    let enc = signewton_codec::encode_group(&pruned.values, bl, &encode_opts)?;
+                    let sizes_i64 = compute_group_block_sizes(
+                        &kept_times,
+                        Some(bl),
+                        preferred_size,
+                        durs_owned.as_deref(),
+                        max_block_len,
+                    )?;
+                    (enc, sizes_i64.iter().map(|&s| s as usize).collect())
+                }
                 None => {
                     let durs = durs_owned.as_deref().unwrap();
                     let sizes_i64 =
                         time_block_sizes_ticks(&kept_times, preferred_size, durs, max_block_len)?;
                     let sizes_usize: Vec<usize> = sizes_i64.iter().map(|&s| s as usize).collect();
-                    signewton_codec::encode_blocks(&pruned.values, &sizes_usize, &encode_opts)?
+                    let enc =
+                        signewton_codec::encode_blocks(&pruned.values, &sizes_usize, &encode_opts)?;
+                    (enc, sizes_usize)
                 }
             };
-            Ok((enc, pruned))
+            let overshoot = measure_codec_vertex_overshoot(
+                &pruned.values,
+                pruned.max_error,
+                &block_sizes_usize,
+                max_bits,
+                target_bits != 0.0,
+                max_error,
+                pruned.max_error_met,
+                || {
+                    codec_decode_group(&enc.payload)
+                        .map(|d| d.values)
+                        .map_err(|e| signewton_codec::FluxError::InvalidFormat(e.to_string()))
+                },
+            )?;
+            Ok((enc, pruned, overshoot))
         })
         .map_err(|err| pipeline_err_to_py(py, err))?;
 
@@ -723,6 +749,8 @@ fn prune_encode_group<'py>(
             pruned.intervals.into_bound_py_any(py)?,
             pruned.span.into_bound_py_any(py)?,
             pruned.max_points_met.into_bound_py_any(py)?,
+            pruned.max_error.into_bound_py_any(py)?,
+            overshoot.into_bound_py_any(py)?,
         ],
     )
 }
@@ -921,6 +949,7 @@ fn prune_encode_tagged<'py>(
             ticks: Vec<i64>,
             block_sizes: Vec<i64>,
             tol: (i16, f64),
+            max_error_met: bool,
         },
         Raw {
             values: &'a [f64],
@@ -985,12 +1014,15 @@ fn prune_encode_tagged<'py>(
                         pruned.intervals,
                         pruned.span,
                         pruned.max_points_met,
+                        pruned.max_error,
+                        0.0,
                     )));
                     prepared.push(Prepared::Pruned {
                         values: pruned.values,
                         ticks: kept_times,
                         block_sizes: sizes,
                         tol: (tolerance_exponent(tol), tolerance_step(tol)),
+                        max_error_met: pruned.max_error_met,
                     });
                 } else {
                     let tol = check_absolute_tolerance(absolute_tolerances[i])?;
@@ -1058,6 +1090,7 @@ fn prune_encode_tagged<'py>(
                         ticks,
                         block_sizes,
                         tol,
+                        ..
                     } => group::TaggedSeries {
                         tag: tag.as_str(),
                         samples: values,
@@ -1093,6 +1126,63 @@ fn prune_encode_tagged<'py>(
                 policy.zstd_levels,
                 order,
             )?;
+
+            // Rare-path check: if any pruned series has a codec floor exceeding its leftover
+            // slack, lazily decode the group once and record exact vertex overshoot.
+            let mut decoded_cache: Option<(CodecDecodedGroup, Vec<(usize, usize)>)> = None;
+            for (i, prep) in prepared.iter().enumerate() {
+                let Prepared::Pruned {
+                    values,
+                    block_sizes,
+                    max_error_met,
+                    ..
+                } = prep
+                else {
+                    continue;
+                };
+                let Some(diag) = diags[i].as_mut() else {
+                    continue;
+                };
+                let sizes_usize: Vec<usize> = block_sizes.iter().map(|&s| s as usize).collect();
+                let overshoot = measure_codec_vertex_overshoot(
+                    values,
+                    diag.8,
+                    &sizes_usize,
+                    max_bits,
+                    target_bits != 0.0,
+                    max_errors[i],
+                    *max_error_met,
+                    || {
+                        if decoded_cache.is_none() {
+                            let dec = codec_decode_group(&enc.group.payload).map_err(|e| {
+                                signewton_codec::FluxError::InvalidFormat(e.to_string())
+                            })?;
+                            let mut ranges = vec![(0usize, 0usize); n_series];
+                            let counts = enc
+                                .group
+                                .series_block_counts
+                                .as_deref()
+                                .unwrap_or(&[]);
+                            let mut b_pos = 0usize;
+                            let mut s_pos = 0usize;
+                            for (&in_idx, &b_cnt) in enc.series_order.iter().zip(counts.iter()) {
+                                let n_samp: usize = dec.block_sizes[b_pos..b_pos + b_cnt]
+                                    .iter()
+                                    .map(|&v| v as usize)
+                                    .sum();
+                                ranges[in_idx] = (s_pos, s_pos + n_samp);
+                                b_pos += b_cnt;
+                                s_pos += n_samp;
+                            }
+                            decoded_cache = Some((dec, ranges));
+                        }
+                        let (ref dec, ref ranges) = decoded_cache.as_ref().unwrap();
+                        let (s0, s1) = ranges[i];
+                        Ok(dec.values[s0..s1].to_vec())
+                    },
+                )?;
+                diag.9 = overshoot;
+            }
             Ok((enc, diags))
         })
         .map_err(|err| pipeline_err_to_py(py, err))?;

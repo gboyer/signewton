@@ -28,7 +28,7 @@ use signewton_codec::time_rounding;
 ///
 /// `signewton.codec` and `signewton_rs` are always developed and deployed in lockstep—no cross-version
 /// ABI compatibility is intended. Bump this freely whenever the Python↔Rust boundary changes.
-const INTERFACE_VERSION: u32 = 22;
+const INTERFACE_VERSION: u32 = 23;
 
 /// Converts a `DecodeError` into a Python `ValueError` or `zstandard.ZstdError`.
 pub(crate) fn decode_err_to_py(py: Python<'_>, err: DecodeError) -> PyErr {

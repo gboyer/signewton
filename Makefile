@@ -44,4 +44,5 @@ check-rust: ## Run Rust formatting, clippy, and pure-Rust core tests
 
 fuzz-smoke: ## Run time-boxed Rust core and Python differential fuzzing smoke pass
 	cd rust && SIGNEWTON_FUZZ_ITERS=1000 cargo test --release -p signewton_codec --test roundtrip_and_fuzz
+	cd rust && SIGNEWTON_FUZZ_ITERS=1000 cargo test --release -p signewton_prune --test prop_and_fuzz
 	SIGNEWTON_FUZZ_ITERS=400 uv run pytest tests/test_fuzz_diff.py -q

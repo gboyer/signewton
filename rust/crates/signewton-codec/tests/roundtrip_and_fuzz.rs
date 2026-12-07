@@ -1767,6 +1767,83 @@ fn tagged_multi_series_roundtrip_escapes_and_edges() {
         assert!(upd_err.is_err());
     }
 
+    // Per-series noise_factor overrides (None, 0.0, 0.25, 1.0) on >=128-sample noisy blocks
+    // must match encoding each series alone with its effective noise_factor.
+    let mut nf_rng = SplitMix64::new(fuzz_seed() ^ 0xA1B2_C3D4_E5F6_0718);
+    let nf_choices = [None, Some(0.0), Some(0.25), Some(1.0)];
+    let s_nf_a: Vec<f64> = (0..256)
+        .map(|i| 10.0 + 3.0 * ((i as f64) * 0.05).sin() + nf_rng.next_signed_f64() * 0.5)
+        .collect();
+    let s_nf_b: Vec<f64> = (0..256)
+        .map(|i| -5.0 + 2.0 * ((i as f64) * 0.03).cos() + nf_rng.next_signed_f64() * 0.8)
+        .collect();
+    let t_nf: Vec<i64> = (0..256).map(|i| 1_700_000_000 + i).collect();
+    let b_nf = [256i64];
+    for iter in 0..8 {
+        let nf_a = *nf_rng.choose(&nf_choices);
+        let nf_b = *nf_rng.choose(&nf_choices);
+        let mut p_nf = default_params();
+        p_nf.noise_factor = 0.75;
+        let nf_inputs = [
+            TaggedSeries {
+                tag: "A",
+                samples: &s_nf_a,
+                block_sizes: &b_nf,
+                ticks: Some(&t_nf),
+                tolerance: None,
+                noise_factor: nf_a,
+            },
+            TaggedSeries {
+                tag: "B",
+                samples: &s_nf_b,
+                block_sizes: &b_nf,
+                ticks: Some(&t_nf),
+                tolerance: None,
+                noise_factor: nf_b,
+            },
+        ];
+        let enc = encode_tagged_group(
+            &nf_inputs,
+            TimeUnitCode::Seconds as u8,
+            0.0,
+            &p_nf,
+            ResidualLayout::Best,
+            true,
+            &[3],
+            SeriesOrder::Shape,
+        )
+        .expect("per-series noise_factor encode_tagged_group succeeds");
+        let dec = decode_group(&enc.group.payload).expect("decode succeeds");
+        let table = dec.series.as_ref().unwrap();
+        let mut s_off = 0usize;
+        for (si, tag) in table.tags.iter().enumerate() {
+            let cnt = table.block_counts[si];
+            let n_s = dec.block_sizes[si] as usize;
+            assert_eq!(cnt, 1);
+            let got_v = &dec.values[s_off..s_off + n_s];
+            s_off += n_s;
+            let src = nf_inputs.iter().find(|s| s.tag == tag).unwrap();
+            let mut single_p = p_nf;
+            single_p.noise_factor = src.noise_factor.unwrap_or(p_nf.noise_factor);
+            let alone = encode_group(
+                src.samples,
+                src.block_sizes,
+                src.ticks,
+                TimeUnitCode::Seconds as u8,
+                0.0,
+                false,
+                &single_p,
+                ResidualLayout::Best,
+                true,
+                &[3],
+                None,
+            )
+            .expect("single encode_group succeeds");
+            let dec_alone = decode_group(&alone.payload).unwrap();
+            assert_eq!(got_v, dec_alone.values.as_slice(), "iter={iter} tag={tag}");
+        }
+    }
+
     // Single-series tagged group preserves its tag through update_group.
     let single = encode_tagged_group(
         &inputs[..1],

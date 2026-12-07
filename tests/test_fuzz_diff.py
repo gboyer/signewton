@@ -12,6 +12,7 @@ Scales via environment variables:
 
 from __future__ import annotations
 
+import dataclasses
 import os
 
 import numpy as np
@@ -511,7 +512,13 @@ def test_fuzz_diff_tagged():
             tag = f"U{s % 3}.T{s}"
             n_blocks = int(rng.integers(0, 4))
             blk_sizes = [
-                0 if rng.random() < 0.25 else int(rng.integers(1, 60))
+                0
+                if rng.random() < 0.25
+                else (
+                    int(rng.integers(128, 200))
+                    if rng.random() < 0.35
+                    else int(rng.integers(1, 60))
+                )
                 for _ in range(n_blocks)
             ]
             blocks = [_gen_block(rng, sz) for sz in blk_sizes]
@@ -522,8 +529,15 @@ def test_fuzz_diff_tagged():
                 if rng.random() < 0.7
                 else float(rng.choice([1e-4, 0.01, 0.05, 0.5]))
             )
+            nf_override = (
+                None if rng.random() < 0.5 else float(rng.choice([0.0, 0.25, 1.0]))
+            )
             inputs[tag] = signewton.codec.SeriesInput(
-                vals, t, blk_sizes, absolute_tolerance=tol
+                vals,
+                t,
+                blk_sizes,
+                absolute_tolerance=tol,
+                noise_floor_sigma=nf_override,
             )
         params, _, effort = _gen_params(rng, allow_time_error=True)
         order = orders[i % len(orders)]
@@ -541,10 +555,17 @@ def test_fuzz_diff_tagged():
         split = dec.series()
         for tag, item in inputs.items():
             assert item.block_sizes is not None
+            effective_params = (
+                params
+                if item.noise_floor_sigma is None
+                else dataclasses.replace(
+                    params, noise_floor_sigma=item.noise_floor_sigma
+                )
+            )
             alone_enc = signewton.codec.encode_blocks(
                 item.values,
                 item.block_sizes,
-                params,
+                effective_params,
                 times=item.times,
                 absolute_tolerance=item.absolute_tolerance,
                 effort=effort,

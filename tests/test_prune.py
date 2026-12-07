@@ -1157,3 +1157,61 @@ def test_trim_aad_overflow_and_exact_step_cdf():
     assert np.all(np.isfinite(p2.values))
     p2_guard = signewton.prune.prune(t, x2, max_error=1e299)
     assert np.isfinite(p2_guard.rmse) and p2_guard.max_error <= 1e299 * (1 + 1e-12)
+
+
+def test_prune_matches_numba_golden():
+    import json
+    from pathlib import Path
+
+    golden_path = Path(__file__).with_name("prune_golden.json")
+    cases = json.loads(golden_path.read_text(encoding="utf-8"))
+    assert len(cases) == 12
+
+    def _dec_floats(items):
+        vals = []
+        for item in items:
+            if item == "nan":
+                vals.append(np.nan)
+            elif item == "inf":
+                vals.append(np.inf)
+            elif item == "-inf":
+                vals.append(-np.inf)
+            else:
+                vals.append(float(item))
+        return np.array(vals, dtype=np.float64)
+
+    for case in cases:
+        t_kind = case["t_kind"]
+        if t_kind == "dt_ns":
+            t = np.array(case["t"], dtype=np.int64).view("datetime64[ns]")
+            want_t = np.array(case["kept_times"], dtype=np.int64).view("datetime64[ns]")
+        elif t_kind == "i64":
+            t = np.array(case["t"], dtype=np.int64)
+            want_t = np.array(case["kept_times"], dtype=np.int64)
+        elif t_kind == "u64":
+            t = np.array(case["t"], dtype=np.uint64)
+            want_t = np.array(case["kept_times"], dtype=np.uint64)
+        else:
+            t = np.array(case["t"], dtype=np.float64)
+            want_t = np.array(case["kept_times"], dtype=np.float64)
+        x = _dec_floats(case["x"])
+        kw = dict(case["kwargs"])
+        if "include_regular_intervals_td_s" in kw:
+            kw["include_regular_intervals"] = np.timedelta64(
+                kw.pop("include_regular_intervals_td_s"), "s"
+            )
+
+        got = signewton.prune.prune(t, x, **kw)
+        want_v = _dec_floats(case["kept_values"])
+        np.testing.assert_array_equal(got.times, want_t)
+        np.testing.assert_allclose(
+            got.values, want_v, rtol=1e-12, atol=1e-12, equal_nan=True
+        )
+        assert got.rmse == pytest.approx(case["rmse"], rel=1e-12, abs=1e-12)
+        assert got.max_error == pytest.approx(case["max_error"], rel=1e-12, abs=1e-12)
+        assert got.noise == pytest.approx(case["noise"], rel=1e-12, abs=1e-12)
+        assert (got.rmse_met, got.max_error_met, got.max_points_met) == (
+            case["rmse_met"],
+            case["max_error_met"],
+            case["max_points_met"],
+        )

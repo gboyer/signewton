@@ -962,37 +962,74 @@ mod tests {
             Err(PruneError::InvalidCodecToleranceRatio)
         );
 
-        // Relaxed max_points under 90/10 split recomputes max_error_met against caller's `e`.
-        let tight_cap = 15usize;
-        let p_plain = prune(
+        // Direct 90/10 split equivalence: prune_for_codec(max_error=e) matches prune(0.9*e).
+        let e_split = 0.8;
+        let p_90 = prune(
             &t,
             &noisy,
             &PruneOptions {
-                max_points: Some(tight_cap),
-                max_error: Some(1.0),
+                max_error: Some(0.9 * e_split),
                 ..Default::default()
             },
         )
         .unwrap();
-        let (p_split, tol_split) = prune_for_codec(
+        let (p_direct, tol_direct) = prune_for_codec(
             &t,
             &noisy,
             &PruneOptions {
-                max_points: Some(tight_cap),
-                max_error: Some(1.0),
+                max_error: Some(e_split),
                 ..Default::default()
             },
             &PipelineOptions::default(),
         )
         .unwrap();
-        assert_eq!(
-            p_split.max_error_met,
-            p_split.max_error <= 1.0 * (1.0 + 1e-12),
+        assert_eq!(p_direct.times, p_90.times);
+        assert_eq!(p_direct.values, p_90.values);
+        let expected_tol =
+            (DEFAULT_CODEC_TOLERANCE_RATIO * p_90.rmse).min((e_split - p_90.max_error).max(0.0));
+        assert!((tol_direct - expected_tol).abs() < 1e-12);
+
+        // Relaxed max_points under 90/10 split recomputes max_error_met against caller's `e`:
+        // construct `e` so 0.9*e forces relaxation to ~m inside (0.9*e, e).
+        let smooth: Vec<f64> = (0..300)
+            .map(|i| 10.0 * (2.0 * PI * (i as f64) / 75.0).sin())
+            .collect();
+        let t_s: Vec<i64> = (0..300).collect();
+        let tight_cap = 16usize;
+        let p_ref = prune(
+            &t_s,
+            &smooth,
+            &PruneOptions {
+                max_points: Some(tight_cap),
+                max_error: Some(0.01),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e_discrim = p_ref.max_error / 0.95;
+        let (p_split, tol_split) = prune_for_codec(
+            &t_s,
+            &smooth,
+            &PruneOptions {
+                max_points: Some(tight_cap),
+                max_error: Some(e_discrim),
+                ..Default::default()
+            },
+            &PipelineOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            p_split.max_error > 0.9 * e_discrim * (1.0 + 1e-12) && p_split.max_error < e_discrim,
+            "expected relaxed max_error in (0.9*e, e), got {} for e={}",
+            p_split.max_error,
+            e_discrim
         );
-        if p_split.max_error_met {
-            assert!(tol_split <= (1.0 - p_split.max_error).max(0.0) + 1e-12);
-        }
-        assert!(!p_plain.max_error_met || p_split.max_error <= 1.0 + 1e-12);
+        assert!(p_split.max_error_met);
+        assert!(
+            tol_split > 0.0 && tol_split <= (e_discrim - p_split.max_error) + 1e-12,
+            "tol_split={tol_split}, e={e_discrim}, max_error={}",
+            p_split.max_error
+        );
 
         // time_error != 0.0 rejected when pruning.
         let err_te = encode_group(

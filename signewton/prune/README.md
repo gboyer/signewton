@@ -215,8 +215,13 @@ pruned vertices into `signewton.codec` without redundant codec noise estimation:
 - **Combined (`signewton.prune.encode_group` / `signewton.prune.encode_tagged`):** runs pruning and
   encoding in one GIL-detached Rust call (`params.time_error` must be `0`). When `max_error=E` is
   set without `include_regular_intervals`, it splits the budget **90/10** (`0.90 * E` to `prune`,
-  `min(0.35 * p.rmse, 0.10 * E)` to `codec`, with `noise_floor_sigma=0.0`), guaranteeing zero
-  end-to-end `max_error` violations while saving significantly more bits than post-hoc slack capping.
+  `min(0.35 * p.rmse, 0.10 * E)` to `codec`, with `noise_floor_sigma=0.0`). Because `signewton.codec`
+  still quantizes non-grid floats to its 16-bit precision floor
+  (`block_range / bits_divisor(max_quantize_bits)`, e.g. `block_range / 65,535` at 16 bits), the
+  true end-to-end bound is `pruned.max_error + max(tol, block_range / bits_divisor(max_quantize_bits))`
+  (exact on detected decimal/binary/rational grids). Whenever `E - pruned.max_error` is smaller than
+  that codec precision floor and actual decoded vertices push end-to-end error past `E`,
+  `encode_group` / `encode_tagged` emit a `UserWarning`.
   `encode_tagged` accepts both `PruneSeriesInput` and pass-through `signewton.codec.SeriesInput`
   (e.g., to skip pruning on high-frequency waveforms in the same block group).
 

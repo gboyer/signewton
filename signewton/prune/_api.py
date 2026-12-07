@@ -118,6 +118,8 @@ def _emit_prune_warnings(
     max_points_met: bool,
     mp: int | None,
     me: float | None,
+    pruned_max_error: float = 0.0,
+    codec_vertex_overshoot: float = 0.0,
 ) -> None:
     if not max_points_met:
         why = [f"{gaps} for gaps (non-finite values)"] if gaps else []
@@ -131,6 +133,16 @@ def _emit_prune_warnings(
         warnings.warn(
             f"prune: max_error={me:g} is below the noise (σ ≈ {noise_val:.3g}): the "
             "max_error pass keeps about half the points or more",
+            stacklevel=3,
+        )
+    if me is not None and codec_vertex_overshoot > 0.0:
+        warnings.warn(
+            f"prune: codec quantization added {codec_vertex_overshoot:.3g} "
+            f"error on top of pruned max_error={pruned_max_error:.3g}, "
+            f"exceeding max_error={me:g} "
+            "(codec precision floor is block_range / "
+            "bits_divisor(max_quantize_bits)); "
+            "use smaller blocks or a looser max_error",
             stacklevel=3,
         )
 
@@ -1045,6 +1057,13 @@ def encode_group(
 ) -> EncodedGroup:
     """Prunes ``(times, values)`` and encodes the kept points into one compressed block
     group in a single GIL-detached Rust call.
+
+    Sets ``noise_floor_sigma=0.0`` on the codec (requiring ``params.time_error == 0.0``)
+    and uses ``0.35 * pruned.rmse`` as ``absolute_tolerance`` (0 when ``rmse == 0`` or
+    ``include_regular_intervals`` is set), and splits ``max_error=E`` 90/10 between
+    pruner and codec when no regular intervals are requested. Warns if the codec's
+    precision floor (``block_range / bits_divisor(max_quantize_bits)``) pushes decoded
+    vertices past ``max_error``.
     """
     if not isinstance(refit, (bool, np.bool_)):
         raise TypeError("refit must be a bool")
@@ -1103,6 +1122,8 @@ def encode_group(
         intervals,
         span,
         max_points_met,
+        pruned_max_error,
+        codec_overshoot,
     ) = _rust.prune_encode_group(
         np.ascontiguousarray(ticks, np.int64),
         x,
@@ -1139,6 +1160,8 @@ def encode_group(
         max_points_met,
         mp,
         me,
+        pruned_max_error,
+        codec_overshoot,
     )
     start_times = None if starts is None else starts.view(_group.time_dtype(unit_code))
     if tag is None:
@@ -1160,6 +1183,11 @@ def encode_tagged(
 ) -> EncodedGroup:
     """Prunes (where ``PruneSeriesInput`` is given) and encodes multiple tagged series
     into one block group in a single GIL-detached Rust call.
+
+    Accepts both ``PruneSeriesInput`` (pruned with ``noise_floor_sigma=0.0`` and 90/10
+    ``max_error`` splitting; requires ``params.time_error == 0.0`` when any series is
+    pruned) and pass-through ``SeriesInput``. Warns if the codec's precision floor
+    pushes any pruned series' decoded vertices past its ``max_error``.
     """
     if not isinstance(block_sizing, TimeBlockSizing):
         _args.fixed_sizes(0, block_sizing)
@@ -1311,6 +1339,8 @@ def encode_tagged(
                 intervals,
                 span,
                 max_points_met,
+                pruned_max_error,
+                codec_overshoot,
             ) = diag
             _emit_prune_warnings(
                 n_kept,
@@ -1323,6 +1353,8 @@ def encode_tagged(
                 max_points_met,
                 mps[idx],
                 mes[idx],
+                pruned_max_error,
+                codec_overshoot,
             )
 
     start_times = (

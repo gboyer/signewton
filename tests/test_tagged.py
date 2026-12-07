@@ -813,7 +813,7 @@ def test_per_series_noise_floor_sigma_and_verify():
     err_inherit = float(np.abs(split["INHERIT_NF"].values - noisy).max())
     assert err_zero < err_inherit * 0.1
 
-    # Validation of SeriesInput.noise_floor_sigma
+    # SeriesInput.noise_floor_sigma raises ValueError for bool (consistent with Params and absolute_tolerance).
     for bad_val in (-0.1, np.nan, np.inf, True, np.bool_(False)):
         bad: Any = bad_val
         with pytest.raises(ValueError):

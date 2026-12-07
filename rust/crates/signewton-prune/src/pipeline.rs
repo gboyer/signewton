@@ -21,6 +21,90 @@ pub const DEFAULT_CODEC_TOLERANCE_RATIO: f64 = 0.35;
 /// Default fraction of `max_error` reserved for codec quantization (`0.10`, 90/10 split).
 pub const DEFAULT_MAX_ERROR_CODEC_FRACTION: f64 = 0.10;
 
+/// Divisor of a block's range in the codec precision floor (`ENCODER.md §6`).
+pub fn bits_divisor(max_bits: u8) -> f64 {
+    if max_bits >= 16 {
+        65_535.0
+    } else {
+        2.0_f64.powi(i32::from(max_bits)) - 0.5
+    }
+}
+
+/// Largest per-block codec quantization half-step (`range / bits_divisor(max_bits)`) across
+/// `block_sizes` using half-scaled arithmetic so extreme spans never overflow.
+pub fn max_block_codec_floor(values: &[f64], block_sizes: &[usize], max_bits: u8) -> f64 {
+    let div = bits_divisor(max_bits);
+    let mut off = 0usize;
+    let mut worst = 0.0_f64;
+    for &sz in block_sizes {
+        let end = off.saturating_add(sz).min(values.len());
+        let block = &values[off..end];
+        off = end;
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for &v in block {
+            if v.is_finite() {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        if lo.is_finite() && hi.is_finite() && hi > lo {
+            let half_range = 0.5 * hi - 0.5 * lo;
+            worst = worst.max(2.0 * (half_range / div));
+        }
+    }
+    worst
+}
+
+/// Checks whether codec quantization pushed end-to-end error past `requested_max_error`.
+///
+/// Skips decoding completely unless the codec's precision floor (`range / bits_divisor(max_bits)`,
+/// or any `target_bits_per_sample` cap) exceeds the leftover slack `(E - pruned_max_error)`.
+/// On that rare path, decodes once via `decode_fn` and returns the measured vertex error if
+/// `pruned_max_error + vertex_err > E * (1 + 1e-12)`, else `0.0`.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_codec_vertex_overshoot<F>(
+    pruned_values: &[f64],
+    pruned_max_error: f64,
+    block_sizes: &[usize],
+    max_bits: u8,
+    has_target_bits: bool,
+    requested_max_error: Option<f64>,
+    pruned_max_error_met: bool,
+    decode_fn: F,
+) -> Result<f64, FluxError>
+where
+    F: FnOnce() -> Result<Vec<f64>, FluxError>,
+{
+    let Some(e) = requested_max_error else {
+        return Ok(0.0);
+    };
+    if !pruned_max_error_met {
+        return Ok(0.0);
+    }
+    let slack = (e - pruned_max_error).max(0.0);
+    let floor = if has_target_bits {
+        f64::INFINITY
+    } else {
+        max_block_codec_floor(pruned_values, block_sizes, max_bits)
+    };
+    if floor <= slack * (1.0 + 1e-12) {
+        return Ok(0.0);
+    }
+    let decoded = decode_fn()?;
+    let mut max_vertex_err = 0.0_f64;
+    for (&orig, &dec) in pruned_values.iter().zip(decoded.iter()) {
+        if orig.is_finite() && dec.is_finite() {
+            max_vertex_err = max_vertex_err.max((orig - dec).abs());
+        }
+    }
+    if pruned_max_error + max_vertex_err > e * (1.0 + 1e-12) {
+        Ok(max_vertex_err)
+    } else {
+        Ok(0.0)
+    }
+}
+
 /// Error returned by the joint `prune` + `codec` pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineError {

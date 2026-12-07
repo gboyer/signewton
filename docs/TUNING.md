@@ -37,7 +37,9 @@ one-series tagged group whose tag survives round-trips and single-series updates
 - **Chaining `signewton.prune` → `signewton.codec`:** pass `p.to_series_input()` (which sets
   `absolute_tolerance = 0.35 * p.rmse` and `noise_floor_sigma = 0.0`) into `encode_tagged`, or use
   `signewton.prune.encode_group` / `signewton.prune.encode_tagged` (`PruneSeriesInput`) for
-  automatic 90/10 `max_error` budget splitting when hard error bounds apply.
+  automatic 90/10 `max_error` budget splitting when hard error bounds apply (note that non-grid
+  floats remain subject to the codec's precision floor `block_range / bits_divisor(max_quantize_bits)`,
+  and the pipeline warns if codec rounding pushes past `max_error`).
 
 ## Effort
 
