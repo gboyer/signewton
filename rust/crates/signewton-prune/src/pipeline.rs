@@ -266,17 +266,20 @@ pub fn prune_indices_for_codec_with_bits(
             return Err(PruneError::InvalidMaxError);
         }
     }
-    let split_budget = prune_opts.max_error.is_some()
-        && prune_opts.include_regular_intervals.is_none()
-        && pipeline_opts.codec_tolerance_ratio > 0.0
-        && pipeline_opts.max_error_codec_fraction > 0.0;
-
-    if split_budget {
-        let e = prune_opts.max_error.unwrap();
-        let global_floor = global_codec_floor(values, max_quantize_bits);
-        let base_codec_share = pipeline_opts.max_error_codec_fraction * e;
-        let max_auto_codec_share = MAX_AUTO_CODEC_FRACTION * e;
-        let codec_share = base_codec_share.max(global_floor.min(max_auto_codec_share));
+    if let (Some(e), true) = (
+        prune_opts.max_error,
+        pipeline_opts.max_error_codec_fraction > 0.0,
+    ) {
+        let tol_share = if prune_opts.include_regular_intervals.is_none()
+            && pipeline_opts.codec_tolerance_ratio > 0.0
+        {
+            pipeline_opts.max_error_codec_fraction * e
+        } else {
+            0.0
+        };
+        let floor_reserve =
+            global_codec_floor(values, max_quantize_bits).min(MAX_AUTO_CODEC_FRACTION * e);
+        let codec_share = tol_share.max(floor_reserve);
         let prune_e = (e - codec_share).max(0.0);
         let mut res = prune_axis(
             TimeAxis::Int64(times),
@@ -286,14 +289,19 @@ pub fn prune_indices_for_codec_with_bits(
             Some(prune_e),
             prune_opts.refit,
             prune_opts.noise_floor,
-            None,
+            prune_opts
+                .include_regular_intervals
+                .map(RegularInterval::Int),
         )?;
         res.max_error_limit = Some(e);
         res.max_error_met = res.max_error <= e * (1.0 + 1e-12);
-        let tol = if res.max_error_met {
-            (pipeline_opts.codec_tolerance_ratio * res.rmse).min((e - res.max_error).max(0.0))
-        } else {
+        let tol = if res.has_regular_intervals
+            || !res.max_error_met
+            || pipeline_opts.codec_tolerance_ratio == 0.0
+        {
             0.0
+        } else {
+            (pipeline_opts.codec_tolerance_ratio * res.rmse).min((e - res.max_error).max(0.0))
         };
         Ok((res, tol))
     } else {
@@ -439,7 +447,7 @@ pub struct PruneDiagnostics {
     pub span: f64,
     pub noise: f64,
     pub rmse: f64,
-    pub max_error: f64,
+    pub pruned_max_error: f64,
     pub rmse_met: bool,
     /// Whether end-to-end max interpolation error met `max_error` (`true` when unset or unmet == `None`).
     pub max_error_met: bool,
@@ -630,7 +638,7 @@ pub fn encode_group_with_sizing(
         span: pruned.span,
         noise: pruned.noise,
         rmse: pruned.rmse,
-        max_error: pruned.max_error,
+        pruned_max_error: pruned.max_error,
         rmse_met: pruned.rmse_met,
         max_error_met: e2e_met,
         max_points_met: pruned.max_points_met,
@@ -764,7 +772,7 @@ pub fn encode_tagged_with_sizing(
                 span: pruned.span,
                 noise: pruned.noise,
                 rmse: pruned.rmse,
-                max_error: pruned.max_error,
+                pruned_max_error: pruned.max_error,
                 rmse_met: pruned.rmse_met,
                 max_error_met: pruned.max_error_met,
                 max_points_met: pruned.max_points_met,
@@ -924,7 +932,7 @@ pub fn encode_tagged_with_sizing(
             orig_values,
             kept_indices,
             values,
-            diag.max_error,
+            diag.pruned_max_error,
             &sizes_usize,
             params.max_quantize_bits,
             has_target_bits,

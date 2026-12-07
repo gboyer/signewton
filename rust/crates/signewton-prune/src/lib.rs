@@ -1235,6 +1235,7 @@ mod tests {
         .unwrap();
         assert!(enc_p.diagnostics.max_error_met);
         assert_eq!(enc_p.diagnostics.max_error_exceeded, None);
+        assert!(enc_p.diagnostics.pruned_max_error <= 0.001);
         let dec_p = decode_group(&enc_p.group.payload).unwrap();
         let err_p = linear_interp_max_error(
             &ts_p,
@@ -1243,6 +1244,40 @@ mod tests {
             &dec_p.values,
         );
         assert!(err_p <= 0.001 + 1e-12, "pressure err={err_p} > 0.001");
+
+        // Floor reserve also applies with codec_tolerance_ratio=0 and with include_regular_intervals
+        let enc_p_r0 = encode_group(
+            &ts_p,
+            &pressure,
+            TimeUnit::Seconds,
+            BlockSizing::Fixed(256),
+            &PruneOptions {
+                max_error: Some(0.001),
+                ..Default::default()
+            },
+            &PipelineOptions::default().with_codec_tolerance_ratio(0.0),
+            &EncodeOptions::default(),
+        )
+        .unwrap();
+        assert!(enc_p_r0.diagnostics.max_error_met);
+        assert_eq!(enc_p_r0.diagnostics.max_error_exceeded, None);
+
+        let enc_p_iv = encode_group(
+            &ts_p,
+            &pressure,
+            TimeUnit::Seconds,
+            BlockSizing::Fixed(256),
+            &PruneOptions {
+                max_error: Some(0.001),
+                include_regular_intervals: Some(600),
+                ..Default::default()
+            },
+            &PipelineOptions::default(),
+            &EncodeOptions::default(),
+        )
+        .unwrap();
+        assert!(enc_p_iv.diagnostics.max_error_met);
+        assert_eq!(enc_p_iv.diagnostics.max_error_exceeded, None);
 
         // 6. 50/50 cap & codec-floor exceedance reporting: global_floor > 0.5*E stops reserve at 0.5*E
         let amp1000: Vec<f64> = (0..n_p)

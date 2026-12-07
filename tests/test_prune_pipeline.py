@@ -270,22 +270,46 @@ def test_end_to_end_max_error_when_slack_above_codec_floor():
 
 
 def test_floor_reserve_pressure_signal_and_50_50_cap():
-    """Tight bounds reserve global_floor up to 50/50 (meeting E on 0..10 bar, E=0.001) and cap at 50/50."""
+    """Tight bounds reserve global_floor up to 50/50 (including ratio=0 and intervals) and cap at 50/50."""
     n = 2000
     t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
     pressure = 5.0 + 5.0 * np.sin(2.0 * np.pi * np.arange(n) / 400.0)
 
-    with warnings.catch_warnings(record=True) as caught_p:
-        warnings.simplefilter("always")
-        enc_p = signewton.prune.encode_group(
-            t, pressure, block_len=256, max_error=0.001
+    cases: list[tuple[float, np.timedelta64 | None]] = [
+        (0.35, None),
+        (0.0, None),
+        (0.35, np.timedelta64(600, "s")),
+    ]
+    for ratio, iv in cases:
+        with warnings.catch_warnings(record=True) as caught_p:
+            warnings.simplefilter("always")
+            enc_p = signewton.prune.encode_group(
+                t,
+                pressure,
+                block_len=256,
+                max_error=0.001,
+                codec_tolerance_ratio=ratio,
+                include_regular_intervals=iv,
+            )
+        assert not any("codec precision floor" in str(w.message) for w in caught_p)
+        assert enc_p.diagnostics.max_error_met is True
+        assert enc_p.diagnostics.max_error_exceeded is None
+        assert enc_p.diagnostics.pruned_max_error <= 0.001
+        dec_p = signewton.codec.decode_group(enc_p.group.payload)
+        assert dec_p.times is not None
+        assert (
+            _interp_max_error(t, pressure, dec_p.times, dec_p.values) <= 0.001 + 1e-12
         )
-    assert not any("codec precision floor" in str(w.message) for w in caught_p)
-    assert enc_p.diagnostics.max_error_met is True
-    assert enc_p.diagnostics.max_error_exceeded is None
-    dec_p = signewton.codec.decode_group(enc_p.group.payload)
-    assert dec_p.times is not None
-    assert _interp_max_error(t, pressure, dec_p.times, dec_p.values) <= 0.001 + 1e-12
+
+    # max_error_codec_fraction=0.0 explicitly disables all reserve -> codec floor overshoots & warns
+    with warnings.catch_warnings(record=True) as caught_f0:
+        warnings.simplefilter("always")
+        enc_f0 = signewton.prune.encode_group(
+            t, pressure, block_len=256, max_error=0.001, max_error_codec_fraction=0.0
+        )
+    assert enc_f0.diagnostics.max_error_met is False
+    assert enc_f0.diagnostics.max_error_exceeded is not None
+    assert any("codec precision floor" in str(w.message) for w in caught_f0)
 
     # When global_floor > 0.50*E, reserve caps at 50/50 instead of squeezing pruner down to 0
     x = 1000.0 * np.sin(np.arange(n) / 40.0)
@@ -560,18 +584,13 @@ def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it(seed: int):
     split_mix = signewton.codec.decode_group(enc_mix.group.payload).series()
     pruned_part = split_mix["PRUNED"]
     assert pruned_part.times is not None
-    floor = _max_block_floor(pruned_part.values, pruned_part.block_sizes, 16)
     err = _interp_max_error(t, noisy, pruned_part.times, pruned_part.values)
-    assert err <= 0.25 + floor + 1e-12
-    warned_floor = any("codec precision floor" in str(w.message) for w in caught)
-    exceeded = err > 0.25 * (1.0 + 1e-12)
-    assert warned_floor == exceeded
-    assert enc_mix.diagnostics["PRUNED"].max_error_met == (not exceeded)
+    # Floor reserve applies even with codec_tolerance_ratio=0.0 -> meets 0.25 with no floor warning
+    assert err <= 0.25 + 1e-12
+    assert enc_mix.diagnostics["PRUNED"].max_error_met is True
+    assert enc_mix.diagnostics["PRUNED"].max_error_exceeded is None
+    assert not any("codec precision floor" in str(w.message) for w in caught)
     assert "RAW" not in enc_mix.diagnostics
-    if seed == 123:
-        assert exceeded
-        assert warned_floor
-        assert any("'PRUNED'" in str(w.message) for w in caught)
     alone_raw = signewton.codec.decode_group(
         signewton.codec.encode_blocks(
             noisy, [400], signewton.codec.Params(noise_floor_sigma=1.0), times=t

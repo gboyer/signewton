@@ -437,12 +437,12 @@ fn check_pipeline_e2e_bounds(
 
     let bs_usize: Vec<usize> = dec_block_sizes.iter().map(|&b| b as usize).collect();
     let floor = max_block_codec_floor(dec_vals, &bs_usize, 16);
-    if !refit && diag.max_error <= e * (1.0 + 1e-12) {
+    if !refit && diag.pruned_max_error <= e * (1.0 + 1e-12) {
         assert!(
             err <= e + floor * 1.01 + 1e-9 * scale + 1e-12,
             "iter {iter} ({label}): err={err} > e={e} + floor={floor}"
         );
-        let slack = (e - diag.max_error).max(0.0);
+        let slack = (e - diag.pruned_max_error).max(0.0);
         if floor <= slack * (1.0 - 1e-6) {
             assert!(
                 diag.max_error_met,

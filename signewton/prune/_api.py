@@ -263,7 +263,8 @@ class PruneDiagnostics:
     Attributes:
         kept_count: Number of pruned samples kept for encoding.
         rmse: Time-weighted RMS error left by pruning (physical units).
-        max_error: Largest deviation left by pruning (physical units).
+        pruned_max_error: Largest deviation left by the pruner before encoding
+            (physical units).
         noise: Estimated white-noise standard deviation of the series.
         rmse_met: Whether the pruner's RMSE selection fit within ``max_points``.
         max_error_met: Whether the compressed output's end-to-end max interpolation
@@ -276,7 +277,7 @@ class PruneDiagnostics:
 
     kept_count: int
     rmse: float
-    max_error: float
+    pruned_max_error: float
     noise: float
     rmse_met: bool
     max_error_met: bool
@@ -1257,7 +1258,7 @@ def encode_group(
     diagnostics = PruneDiagnostics(
         kept_count=int(n_kept),
         rmse=float(pruned_rmse),
-        max_error=float(pruned_max_error),
+        pruned_max_error=float(pruned_max_error),
         noise=float(noise_val),
         rmse_met=bool(rmse_met),
         max_error_met=bool(e2e_max_error_met),
@@ -1463,7 +1464,7 @@ def encode_tagged(
             diag_map[tags[idx]] = PruneDiagnostics(
                 kept_count=int(n_kept),
                 rmse=float(pruned_rmse),
-                max_error=float(pruned_max_error),
+                pruned_max_error=float(pruned_max_error),
                 noise=float(noise_val),
                 rmse_met=bool(rmse_met),
                 max_error_met=bool(e2e_max_error_met),

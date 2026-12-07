@@ -37,11 +37,12 @@ one-series tagged group whose tag survives round-trips and single-series updates
 - **Chaining `signewton.prune` → `signewton.codec`:** pass `p.to_series_input()` (which sets
   `absolute_tolerance = 0.35 * p.rmse` and `noise_floor_sigma = 0.0`) into `encode_tagged`, or use
   `signewton.prune.encode_group` / `signewton.prune.encode_tagged` (`PruneSeriesInput`), which
-  return `EncodedPrunedGroup` / `EncodedPrunedTagged` (`.group` + `.diagnostics`) and use a 90/10
-  `max_error` budget split automatically widened up to 50/50 when the codec precision floor
-  `range / bits_divisor(max_quantize_bits)` exceeds `0.10 * max_error` (reporting
-  `diagnostics.max_error_met = False`, `diagnostics.max_error_exceeded`, and a `UserWarning` if
-  relaxation, `refit`, or codec quantization still exceeds `max_error`).
+  return `EncodedPrunedGroup` / `EncodedPrunedTagged` (`.group` + `.diagnostics`) and reserve the
+  50%-capped codec precision floor `range / bits_divisor(max_quantize_bits)` whenever
+  `max_error` is set with `max_error_codec_fraction > 0` (plus the 90/10 split tolerance share when
+  enabled), reporting `diagnostics.pruned_max_error`, `diagnostics.max_error_met`,
+  `diagnostics.max_error_exceeded`, and a `UserWarning` if relaxation, `refit`, or codec
+  quantization still exceeds `max_error`.
 
 ## Effort
 
