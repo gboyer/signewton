@@ -229,6 +229,7 @@ def encode_tagged(
         _args.fixed_sizes(0, block_sizing)
     tags = list(series)
     arrays, sizes_list, ticks_list, tolerances = [], [], [], []
+    noise_factors: list[float | None] = []
     unit_code: int | None = None
     for tag in tags:
         item = series[tag]
@@ -262,6 +263,7 @@ def encode_tagged(
         sizes_list.append(sizes)
         ticks_list.append(ticks)
         tolerances.append(item.absolute_tolerance)
+        noise_factors.append(item.noise_floor_sigma)
     return _group.encode_tagged(
         tags,
         arrays,
@@ -272,6 +274,7 @@ def encode_tagged(
         order,
         tolerances=tolerances,
         effort=effort,
+        noise_factors=noise_factors,
     )
 
 

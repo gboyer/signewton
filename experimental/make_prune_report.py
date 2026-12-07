@@ -34,11 +34,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import html
 
-import _fresh_numba_cache  # noqa: E402, F401  (before numba kernels: a cache keyed on the sources)
 import signewton.prune
 import matplotlib
-from signewton.prune._api import rank
-from signewton.prune._guard import max_error_kernel
+from signewton.prune._api import _max_error_kernel as max_error_kernel, rank
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

@@ -9,7 +9,7 @@ from typing import Literal, NamedTuple, Protocol, cast
 
 import numpy as np
 
-RUST_INTERFACE_VERSION: int = 20
+RUST_INTERFACE_VERSION: int = 22
 """Lockstep version guard matching ``signewton_rs.INTERFACE_VERSION``.
 
 ``signewton.codec`` and ``signewton_rs`` are always developed and deployed in lockstep
@@ -78,6 +78,7 @@ class _RustAccelerator(Protocol):
         absolute_tolerances: np.ndarray,
         effort: int,
         order: str,
+        noise_factors: np.ndarray | None = None,
     ) -> tuple[
         tuple[bytes, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None],
         np.ndarray,
@@ -182,6 +183,299 @@ class _RustAccelerator(Protocol):
     def simd_path(self) -> Literal["neon", "sse2", "scalar"]: ...
 
     def zstd_version(self) -> tuple[int, int, int]: ...
+
+    def prune_i64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        error_per_point: float | None = None,
+        max_points: int | None = None,
+        max_error: float | None = None,
+        refit: bool = False,
+        noise_floor: float = 1.05,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        float,
+        bool,
+        bool,
+        bool,
+        int,
+        int,
+        int,
+        float,
+        int,
+    ]: ...
+
+    def prune_u64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        error_per_point: float | None = None,
+        max_points: int | None = None,
+        max_error: float | None = None,
+        refit: bool = False,
+        noise_floor: float = 1.05,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        float,
+        bool,
+        bool,
+        bool,
+        int,
+        int,
+        int,
+        float,
+        int,
+    ]: ...
+
+    def prune_f64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        error_per_point: float | None = None,
+        max_points: int | None = None,
+        max_error: float | None = None,
+        refit: bool = False,
+        noise_floor: float = 1.05,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        float,
+        bool,
+        bool,
+        bool,
+        int,
+        int,
+        int,
+        float,
+        int,
+    ]: ...
+
+    def prune_rank_i64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        int,
+        float,
+        float,
+    ]: ...
+
+    def prune_rank_u64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        int,
+        float,
+        float,
+    ]: ...
+
+    def prune_rank_f64(
+        self,
+        times: np.ndarray,
+        values: np.ndarray,
+        include_regular_intervals_int: int | None = None,
+        include_regular_intervals_float: float | None = None,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        float,
+        float,
+        int,
+        float,
+        float,
+    ]: ...
+
+    def prune_refine(
+        self,
+        tau: np.ndarray,
+        y: np.ndarray,
+        keep: np.ndarray,
+        fixed: np.ndarray,
+        passes: int,
+    ) -> np.ndarray: ...
+
+    def prune_errors(
+        self,
+        tau: np.ndarray,
+        y: np.ndarray,
+        keep: np.ndarray,
+        values: np.ndarray,
+    ) -> tuple[float, float]: ...
+
+    def prune_max_error(
+        self,
+        tau: np.ndarray,
+        y: np.ndarray,
+        keep: np.ndarray,
+        tol: float,
+    ) -> np.ndarray: ...
+
+    def prune_refit(
+        self,
+        tau: np.ndarray,
+        y: np.ndarray,
+        keep: np.ndarray,
+        fixed: np.ndarray,
+    ) -> np.ndarray: ...
+
+    def prune_trim_aad_scale(
+        self,
+        tau_live: np.ndarray,
+        x_live: np.ndarray,
+        lo: float,
+        hi: float,
+    ) -> tuple[float, float]: ...
+
+    def prune_noise_i64(
+        self,
+        times: np.ndarray,
+        tau: np.ndarray,
+        y: np.ndarray,
+    ) -> float: ...
+
+    def prune_noise_u64(
+        self,
+        times: np.ndarray,
+        tau: np.ndarray,
+        y: np.ndarray,
+    ) -> float: ...
+
+    def prune_noise_f64(
+        self,
+        times: np.ndarray,
+        tau: np.ndarray,
+        y: np.ndarray,
+    ) -> float: ...
+
+    def prune_encode_group(
+        self,
+        ticks: np.ndarray,
+        values: np.ndarray,
+        time_unit: int,
+        fixed_block_len: int | None,
+        preferred_size: int,
+        preferred_durations: np.ndarray | None,
+        max_block_len: int,
+        time_error: float,
+        min_bits: int,
+        max_bits: int,
+        orders_mask: int,
+        target_bits: float,
+        grids: int,
+        effort: int,
+        tag: str | None = None,
+        error_per_point: float | None = None,
+        max_points: int | None = None,
+        max_error: float | None = None,
+        refit: bool = False,
+        noise_floor: float = 1.05,
+        include_regular_intervals: int | None = None,
+        codec_tolerance_ratio: float = 0.35,
+        max_error_codec_fraction: float = 0.10,
+    ) -> tuple[
+        bytes,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray | None,
+        float,
+        int,
+        int,
+        int,
+        int,
+        int,
+        float,
+        bool,
+    ]: ...
+
+    def prune_encode_tagged(
+        self,
+        tags: list[str],
+        samples: np.ndarray,
+        ticks: np.ndarray,
+        sample_counts: np.ndarray,
+        explicit_block_sizes: np.ndarray,
+        explicit_block_counts: np.ndarray,
+        should_prune: list[bool],
+        time_unit: int,
+        fixed_block_len: int | None,
+        preferred_size: int,
+        preferred_durations: np.ndarray | None,
+        max_block_len: int,
+        time_error: float,
+        min_bits: int,
+        max_bits: int,
+        orders_mask: int,
+        noise_factor: float,
+        target_bits: float,
+        grids: int,
+        effort: int,
+        order: str,
+        absolute_tolerances: np.ndarray,
+        noise_factors: np.ndarray,
+        error_per_points: list[float | None],
+        max_points_list: list[int | None],
+        max_errors: list[float | None],
+        refits: list[bool],
+        prune_noise_floors: np.ndarray,
+        include_regular_intervals: list[int | None],
+        codec_tolerance_ratios: np.ndarray,
+        max_error_codec_fractions: np.ndarray,
+    ) -> tuple[
+        tuple[bytes, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None],
+        np.ndarray,
+        np.ndarray,
+        list[tuple[float, int, int, int, int, int, float, bool] | None],
+    ]: ...
 
 
 def _load_rust() -> _RustAccelerator:

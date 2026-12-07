@@ -37,6 +37,7 @@ def check_values(
     params: Params,
     result: EncodedGroup | UpdatedGroup,
     absolute_tolerance: float | np.ndarray = 0.0,
+    noise_floor_sigma: float | np.ndarray | None = None,
 ) -> None:
     """Checks non-finite preservation, range/fine/step error bounds, and per-block
     statistics.
@@ -83,7 +84,12 @@ def check_values(
             ),
         ]
         if params.target_bits_per_sample is None:
-            fine = (params.noise_floor_sigma == 0) | (sizes < NOISE_FLOOR_MIN_SAMPLES)
+            nf = (
+                params.noise_floor_sigma
+                if noise_floor_sigma is None
+                else noise_floor_sigma
+            )
+            fine = (np.asarray(nf, np.float64) == 0) | (sizes < NOISE_FLOOR_MIN_SAMPLES)
             fine_bound = np.where(
                 fine,
                 np.maximum(
@@ -124,6 +130,7 @@ def check_decimals(
     params: Params,
     decimals: int,
     absolute_tolerance: float | np.ndarray = 0.0,
+    noise_floor_sigma: float | np.ndarray | None = None,
 ) -> None:
     """Checks bit-exact decimal preservation on blocks where ENCODER.md §6 guarantees
     it.
@@ -158,12 +165,13 @@ def check_decimals(
     k_hi = np.full(sizes.shape[0], -np.inf)
     np.fmin.at(k_lo, block_ids, k)
     np.fmax.at(k_hi, block_ids, k)
+    nf = params.noise_floor_sigma if noise_floor_sigma is None else noise_floor_sigma
     checked = (
         encoded
         & tol_ok
         & (np.bincount(block_ids, off, sizes.shape[0]) == 0)
         & (k_hi - k_lo < 2.0 ** (params.max_quantize_bits - 1))
-        & ((params.noise_floor_sigma == 0) | (sizes < NOISE_FLOOR_MIN_SAMPLES))
+        & ((np.asarray(nf, np.float64) == 0) | (sizes < NOISE_FLOOR_MIN_SAMPLES))
     )
     bad = np.repeat(checked, sizes) & finite & (new.values != given)
     report_samples(

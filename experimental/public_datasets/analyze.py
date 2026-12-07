@@ -26,7 +26,6 @@ os.environ.setdefault("NUMBA_NUM_THREADS", "1")
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-import _fresh_numba_cache  # noqa: E402, F401
 import signewton.codec  # noqa: E402
 import numpy as np  # noqa: E402
 import zstandard as zstd  # noqa: E402

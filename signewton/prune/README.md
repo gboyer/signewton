@@ -14,10 +14,16 @@ p.rmse, p.max_error  # the errors they leave, in value units
 p.noise  # the white-noise σ the rmse pass reads above
 p = signewton.prune.prune(t, x, max_points=360, max_error=0.5)  # with guards
 p.rmse_met, p.max_error_met, p.max_points_met  # which asks were met
-p = signewton.prune.prune(t, x, error_per_point=0.01 / 360, max_points=720)  # ... and at most 720
+p = signewton.prune.prune(
+    t, x, error_per_point=0.01 / 360, max_points=720
+)  # ... and at most 720
 p = signewton.prune.prune(t, x, error_per_point=0, max_points=36)  # the best 36 points
-p = signewton.prune.prune(t, x, error_per_point=np.inf, max_error=0.5)  # the max_error pass alone
-p = signewton.prune.prune(t, x, include_regular_intervals=np.timedelta64(1, "h"))  # each hour's first, min, max
+p = signewton.prune.prune(
+    t, x, error_per_point=np.inf, max_error=0.5
+)  # the max_error pass alone
+p = signewton.prune.prune(
+    t, x, include_regular_intervals=np.timedelta64(1, "h")
+)  # each hour's first, min, max
 ```
 
 Two passes choose the points:
@@ -99,8 +105,9 @@ the noise looks like signal relative to it. With the floor it stops on √(e² -
 chord-through-noise overshoot). Once the raw RMSE is within `m·σ` (leaving roughly `√(m² - 1)·σ`,
 about `0.32σ` at `m = 1.05`, of shape error), no positive `error_per_point` buys more points; on
 noisy blocks, lower `noise_floor` (e.g. `0.5` or `0.0`) rather than `error_per_point` to keep more
-detail. σ is computed by `signewton.codec`'s shared Rust noise
-estimator (`signewton_rs.estimate_noise`, wrapped in `signewton/prune/_noise.py`; `p.noise` reports it):
+detail. σ is computed by `signewton_codec`'s shared Rust noise
+estimator (`signewton_codec::noise::estimate_series_noise`, called by `signewton_prune::noise` and
+exposed via `signewton_rs.estimate_noise`; `p.noise` reports it):
 regular-cadence series use 12th-order differences with whiteness gating, lower-subband anti-alias
 fallback, and a first-difference step cap, while irregular-cadence series use normalized second
 divided differences with exact per-pair lag-1/lag-2 whiteness and lags 4..=7 decay gating. Smooth and quantized signals read 0 and don't
@@ -191,6 +198,27 @@ points fixed (same RMSE at the same count, 3-5x slower); a secant search for the
 (fewer max_error passes on average, twice as many at worst); trying every k instead of bisecting
 (0.4% lower RMSE on average); splitting the worst segment at its worst point when the cap binds
 (1.3-1.7x larger errors).
+
+## Chaining with `signewton.codec`
+
+`signewton.prune` is implemented in pure Rust (`crates/signewton-prune`) and provides two ways to feed
+pruned vertices into `signewton.codec` without redundant codec noise estimation:
+
+- **Caller-pipelined (`Pruned.codec_tolerance` / `Pruned.to_series_input`):** `p.codec_tolerance()`
+  defaults to `0.35 * p.rmse` (quantization grid step ≤ `0.70 * p.rmse`, saving ~15–41% more bits on
+  real multi-channel telemetry at < 1% extra RMSE). It returns `0.0` automatically when `p.rmse == 0`
+  or `include_regular_intervals` was used (preserving exact interval extrema readback), and caps by
+  `max_error - p.max_error` slack when `max_error` is set. `p.to_series_input()` builds a
+  `signewton.codec.SeriesInput` with `absolute_tolerance=p.codec_tolerance()` and
+  `noise_floor_sigma=0.0` (so the codec skips redundant noise estimation and does not coarsen past a
+  `max_error` bound).
+- **Combined (`signewton.prune.encode_group` / `signewton.prune.encode_tagged`):** runs pruning and
+  encoding in one GIL-detached Rust call (`params.time_error` must be `0`). When `max_error=E` is
+  set without `include_regular_intervals`, it splits the budget **90/10** (`0.90 * E` to `prune`,
+  `min(0.35 * p.rmse, 0.10 * E)` to `codec`, with `noise_floor_sigma=0.0`), guaranteeing zero
+  end-to-end `max_error` violations while saving significantly more bits than post-hoc slack capping.
+  `encode_tagged` accepts both `PruneSeriesInput` and pass-through `signewton.codec.SeriesInput`
+  (e.g., to skip pruning on high-frequency waveforms in the same block group).
 
 ## Experiments
 

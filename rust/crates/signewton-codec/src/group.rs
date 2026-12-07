@@ -220,6 +220,7 @@ pub fn encode_group(
                 block_sizes,
                 ticks,
                 tolerance: None,
+                noise_factor: None,
             }],
             time_unit,
             if snap { time_error } else { 0.0 },
@@ -940,6 +941,8 @@ pub struct TaggedSeries<'a> {
     pub ticks: Option<&'a [i64]>,
     /// Optional per-series `(tolerance_exp, tol_step)` overriding `EncodeParams`.
     pub tolerance: Option<(i16, f64)>,
+    /// Optional per-series `noise_factor` overriding `EncodeParams::noise_factor`.
+    pub noise_factor: Option<f64>,
 }
 
 /// Order in which a tagged group stores its series (any order decodes).
@@ -1064,14 +1067,20 @@ pub fn encode_tagged_group(
             }
             other => other,
         };
-        let series_params = match s.tolerance {
-            Some((tolerance_exp, tol_step)) => EncodeParams {
-                tolerance_exp,
-                tol_step,
-                ..*params
-            },
-            None => *params,
-        };
+        let mut series_params = *params;
+        if let Some((tolerance_exp, tol_step)) = s.tolerance {
+            series_params.tolerance_exp = tolerance_exp;
+            series_params.tol_step = tol_step;
+        }
+        if let Some(nf) = s.noise_factor {
+            if !(nf.is_finite() && nf >= 0.0) {
+                return Err(err(format!(
+                    "series {:?}: noise_floor_sigma must be a finite number >= 0, got {nf}",
+                    s.tag
+                )));
+            }
+            series_params.noise_factor = nf;
+        }
         let cols = encode_columns(s.samples, s.block_sizes, &series_params, ticks)
             .map_err(|e| err(format!("series {:?}: {e}", s.tag)))?;
         encoded.push(cols);

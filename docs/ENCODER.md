@@ -33,8 +33,9 @@ How the `signewton.codec` package encodes. The format it writes is specified in 
 | `target_bits_per_sample` | off, or ≥ 6 | off | soft per-block-group size cap (§5.8) |
 | `time_error` | 0–0.5 | 0 (exact) | how far a timestamp may move, per interval (§4) |
 
-Two additional encoder options live outside `Params` because their scope differs from the scale-free fidelity policy above:
+Two additional encoder options live outside `Params` because their scope differs from the scale-free fidelity policy above (and `SeriesInput` also allows per-series `noise_floor_sigma`):
 - **`absolute_tolerance`** (default `0`, off; keyword argument on single-series encode/update functions and a field on `SeriesInput`): physical-unit error bound specific to each series.
+- **`SeriesInput.noise_floor_sigma`** (default `None`, inheriting `Params.noise_floor_sigma`): per-series override in `encode_tagged`, e.g. `0.0` on pruned or harmonic channels while raw noisy channels keep the group default.
 - **`effort`** (`1–9`, default `4`; keyword argument on all encode/update/container functions): group-level compression effort; never changes decoded values.
 
 - **`max_quantize_bits`:** a block's snapped power-of-two grid spans at most 2^max steps

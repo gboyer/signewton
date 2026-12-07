@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import html
 from pathlib import Path
 
-import _fresh_numba_cache  # noqa: E402, F401  (before signewton.codec: a cache keyed on its sources)
 import signewton.codec
 import matplotlib
 

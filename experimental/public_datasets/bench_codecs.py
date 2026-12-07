@@ -22,7 +22,6 @@ REPO = EXP.parent
 sys.path.insert(0, str(EXP))
 sys.path.insert(0, str(REPO / "bench"))
 
-import _fresh_numba_cache  # noqa: E402, F401
 import numpy as np  # noqa: E402
 import zstandard  # noqa: E402
 from signewton.codec import Params  # noqa: E402

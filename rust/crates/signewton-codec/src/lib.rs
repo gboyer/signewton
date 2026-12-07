@@ -28,13 +28,13 @@ pub mod time;
 pub mod time_rounding;
 
 pub use api::{
-    check_absolute_tolerance, concat, contiguous_ranges, decode_group, encode_blocks, encode_group,
-    encode_tagged, slice_blocks, split_tagged, time_block_sizes, update, upsert, BlockReplacement,
-    BlockSizing, DecodedGroup, DiffOrders, Effort, EffortPolicy, EncodeOptions, EncodedGroup,
-    FluxError, Grids, Params, SeriesInput, SeriesOrder, SeriesView, SplitOptions, TaggedOptions,
-    TimeBlockSizing, TimeUnit, UpdateOptions, UpdatedGroup, UpsertOptions, DEFAULT_EFFORT,
-    DEFAULT_NOISE_FLOOR_SIGMA, DEFAULT_PREFERRED_DURATIONS_SECS, MAX_EFFORT, MAX_TIME_ERROR,
-    MIN_EFFORT, MIN_TARGET_BITS,
+    check_absolute_tolerance, check_noise_floor_sigma, concat, contiguous_ranges, decode_group,
+    encode_blocks, encode_group, encode_tagged, slice_blocks, split_tagged, time_block_sizes,
+    update, upsert, BlockReplacement, BlockSizing, DecodedGroup, DiffOrders, Effort, EffortPolicy,
+    EncodeOptions, EncodedGroup, FluxError, Grids, Params, SeriesInput, SeriesOrder, SeriesView,
+    SplitOptions, TaggedOptions, TimeBlockSizing, TimeUnit, UpdateOptions, UpdatedGroup,
+    UpsertOptions, DEFAULT_EFFORT, DEFAULT_NOISE_FLOOR_SIGMA, DEFAULT_PREFERRED_DURATIONS_SECS,
+    MAX_EFFORT, MAX_TIME_ERROR, MIN_EFFORT, MIN_TARGET_BITS,
 };
 
 /// Returns the linked libzstd version as `(major, minor, release)`.

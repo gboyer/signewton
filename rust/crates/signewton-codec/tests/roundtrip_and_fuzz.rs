@@ -1362,6 +1362,7 @@ fn seed_corpus(rng: &mut SplitMix64) -> Vec<Vec<u8>> {
                     block_sizes: &[9, 0, 30],
                     ticks: None,
                     tolerance: None,
+                    noise_factor: None,
                 },
                 TaggedSeries {
                     tag: "PLANT.U1.PI-202",
@@ -1369,6 +1370,7 @@ fn seed_corpus(rng: &mut SplitMix64) -> Vec<Vec<u8>> {
                     block_sizes: &[50, 50],
                     ticks: None,
                     tolerance: None,
+                    noise_factor: None,
                 },
                 TaggedSeries {
                     tag: "PLANT.U1.FI-303",
@@ -1376,6 +1378,7 @@ fn seed_corpus(rng: &mut SplitMix64) -> Vec<Vec<u8>> {
                     block_sizes: &[],
                     ticks: None,
                     tolerance: None,
+                    noise_factor: None,
                 },
             ],
             0,
@@ -1403,6 +1406,7 @@ fn seed_corpus(rng: &mut SplitMix64) -> Vec<Vec<u8>> {
                     block_sizes: &[20, 20],
                     ticks: Some(&t13_a),
                     tolerance: None,
+                    noise_factor: None,
                 },
                 TaggedSeries {
                     tag: "beta",
@@ -1410,6 +1414,7 @@ fn seed_corpus(rng: &mut SplitMix64) -> Vec<Vec<u8>> {
                     block_sizes: &[20, 20],
                     ticks: Some(&t13_b),
                     tolerance: None,
+                    noise_factor: None,
                 },
             ],
             TimeUnitCode::Seconds as u8,
@@ -1663,6 +1668,7 @@ fn tagged_multi_series_roundtrip_escapes_and_edges() {
             block_sizes: &b1,
             ticks: Some(&t1),
             tolerance: None,
+            noise_factor: None,
         },
         TaggedSeries {
             tag: "U1.EMPTY",
@@ -1670,6 +1676,7 @@ fn tagged_multi_series_roundtrip_escapes_and_edges() {
             block_sizes: &b3,
             ticks: Some(&t3),
             tolerance: None,
+            noise_factor: None,
         },
         TaggedSeries {
             tag: "U2.PIC-202",
@@ -1677,6 +1684,7 @@ fn tagged_multi_series_roundtrip_escapes_and_edges() {
             block_sizes: &b2,
             ticks: Some(&t2),
             tolerance: None,
+            noise_factor: None,
         },
     ];
 

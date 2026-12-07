@@ -306,6 +306,16 @@ pub fn check_absolute_tolerance(absolute_tolerance: f64) -> Result<f64, FluxErro
     Ok(absolute_tolerance)
 }
 
+/// Validates a non-negative finite `noise_floor_sigma` value.
+pub fn check_noise_floor_sigma(noise_floor_sigma: f64) -> Result<f64, FluxError> {
+    if !(noise_floor_sigma.is_finite() && noise_floor_sigma >= 0.0) {
+        return Err(FluxError::InvalidFormat(format!(
+            "noise_floor_sigma must be a finite number >= 0, got {noise_floor_sigma}"
+        )));
+    }
+    Ok(noise_floor_sigma)
+}
+
 // ======================================================================================
 // Effort & compression policy
 // ======================================================================================
@@ -967,17 +977,21 @@ pub struct SeriesInput<'a> {
     pub block_sizes: Option<&'a [usize]>,
     /// Acceptable absolute error in this series' physical units (`0.0` means none).
     pub absolute_tolerance: f64,
+    /// Optional per-series white-noise floor multiplier overriding
+    /// [`Params::noise_floor_sigma`] (`Some(0.0)` disables; `None` inherits `params`).
+    pub noise_floor_sigma: Option<f64>,
 }
 
 impl<'a> SeriesInput<'a> {
-    /// Creates a new [`SeriesInput`] with default `block_sizes: None` and
-    /// `absolute_tolerance: 0.0`.
+    /// Creates a new [`SeriesInput`] with default `block_sizes: None`,
+    /// `absolute_tolerance: 0.0`, and `noise_floor_sigma: None`.
     pub const fn new(values: &'a [f64], times: &'a [i64]) -> Self {
         Self {
             values,
             times,
             block_sizes: None,
             absolute_tolerance: 0.0,
+            noise_floor_sigma: None,
         }
     }
 
@@ -990,6 +1004,12 @@ impl<'a> SeriesInput<'a> {
     /// Sets the per-series `absolute_tolerance`.
     pub const fn with_tolerance(mut self, absolute_tolerance: f64) -> Self {
         self.absolute_tolerance = absolute_tolerance;
+        self
+    }
+
+    /// Sets the per-series `noise_floor_sigma` override (`0.0` disables noise estimation).
+    pub const fn with_noise_floor_sigma(mut self, noise_floor_sigma: f64) -> Self {
+        self.noise_floor_sigma = Some(noise_floor_sigma);
         self
     }
 }
@@ -1338,9 +1358,15 @@ pub fn encode_tagged(
 
     let mut owned_sizes: Vec<Vec<i64>> = Vec::with_capacity(series.len());
     let mut tolerances: Vec<(i16, f64)> = Vec::with_capacity(series.len());
+    let mut noise_factors: Vec<Option<f64>> = Vec::with_capacity(series.len());
     for &(tag, item) in series {
         let tol = check_absolute_tolerance(item.absolute_tolerance)?;
         tolerances.push((tolerance_exponent(tol), tolerance_step(tol)));
+        noise_factors.push(
+            item.noise_floor_sigma
+                .map(check_noise_floor_sigma)
+                .transpose()?,
+        );
         if item.times.len() != item.values.len() {
             return Err(FluxError::InvalidFormat(format!(
                 "series {tag:?}: {} times for {} samples",
@@ -1384,13 +1410,17 @@ pub fn encode_tagged(
         .iter()
         .zip(owned_sizes.iter())
         .zip(tolerances.iter())
-        .map(|((&(tag, item), sizes), &tol)| TaggedSeries {
-            tag,
-            samples: item.values,
-            block_sizes: sizes,
-            ticks: Some(item.times),
-            tolerance: Some(tol),
-        })
+        .zip(noise_factors.iter())
+        .map(
+            |(((&(tag, item), sizes), &tol), &noise_factor)| TaggedSeries {
+                tag,
+                samples: item.values,
+                block_sizes: sizes,
+                ticks: Some(item.times),
+                tolerance: Some(tol),
+                noise_factor,
+            },
+        )
         .collect();
 
     let policy = opts.effort.policy();

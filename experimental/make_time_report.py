@@ -31,7 +31,6 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "tests"), str(REPO / "bench")]
 
-import _fresh_numba_cache  # noqa: E402, F401  (before signewton.codec: a cache keyed on its sources)
 import signewton.codec  # noqa: E402
 from _signals import CLOCKS, MINUTE, clock_minute, minute  # noqa: E402
 from signewton.codec import _format, _reference_decoder  # noqa: E402

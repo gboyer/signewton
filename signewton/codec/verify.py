@@ -215,6 +215,7 @@ def encode_tagged(
     sizes_map: dict[str, np.ndarray] = {}
     ticks_map: dict[str, np.ndarray] = {}
     tol_map: dict[str, float] = {}
+    nf_map: dict[str, float] = {}
     unit_code: int | None = None
     for tag in tags:
         item = series[tag]
@@ -242,6 +243,11 @@ def encode_tagged(
         sizes_map[tag] = sizes
         ticks_map[tag] = ticks
         tol_map[tag] = float(item.absolute_tolerance)
+        nf_map[tag] = float(
+            params.noise_floor_sigma
+            if item.noise_floor_sigma is None
+            else item.noise_floor_sigma
+        )
     expected_unit = unit_code or 0
 
     found: list[Violation] = []
@@ -334,6 +340,13 @@ def encode_tagged(
         if all_sizes.shape[0]
         else np.empty(0, np.float64)
     )
+    block_noise_floors = (
+        np.concatenate(
+            [np.full(sizes_map[t].shape[0], nf_map[t], np.float64) for t in new.tags]
+        )
+        if all_sizes.shape[0]
+        else np.empty(0, np.float64)
+    )
     _verify_values.check_values(
         found,
         all_values,
@@ -343,6 +356,7 @@ def encode_tagged(
         params,
         result,
         absolute_tolerance=block_tols,
+        noise_floor_sigma=block_noise_floors,
     )
     if decimals is not None:
         _verify_values.check_decimals(
@@ -354,6 +368,7 @@ def encode_tagged(
             params,
             decimals,
             absolute_tolerance=block_tols,
+            noise_floor_sigma=block_noise_floors,
         )
     if new.ticks is not None:
         block_off = 0
@@ -633,6 +648,7 @@ def fixed_point(
     params: Params = DEFAULT_PARAMS,
     *,
     absolute_tolerance: float | Mapping[str, float] = 0.0,
+    noise_floor_sigma: float | Mapping[str, float | None] | None = None,
     effort: int = DEFAULT_EFFORT,
 ) -> list[Violation]:
     """Verifies that re-encoding a decoded block group is a fixed point (ENCODER.md §6).
@@ -644,6 +660,8 @@ def fixed_point(
         params: Encoder parameters used to produce ``group``.
         absolute_tolerance: Scalar tolerance, or tag -> tolerance mapping for tagged
             groups.
+        noise_floor_sigma: Optional scalar or tag -> noise_floor_sigma mapping for
+            tagged groups (``None`` inherits ``params.noise_floor_sigma``).
         effort: Compression effort for re-encoding.
 
     Returns:
@@ -662,21 +680,30 @@ def fixed_point(
             return float(absolute_tolerance.get(tag, 0.0)) if tag is not None else 0.0
         return float(absolute_tolerance)
 
+    def _nf_for(tag: str | None) -> float | None:
+        if isinstance(noise_floor_sigma, Mapping):
+            return noise_floor_sigma.get(tag) if tag is not None else None
+        return noise_floor_sigma
+
     def _reencode(decoded: DecodedGroup) -> bytes:
         if decoded.tags is None:
+            nf = _nf_for(None)
+            p_use = exact if nf is None else replace(exact, noise_floor_sigma=nf)
             return _api.encode_blocks(
                 decoded.values,
                 decoded.block_sizes,
-                exact,
+                p_use,
                 times=decoded.times,
                 absolute_tolerance=_tol_for(None),
                 effort=effort,
             ).payload
         if len(decoded.tags) == 1:
+            nf = _nf_for(decoded.tags[0])
+            p_use = exact if nf is None else replace(exact, noise_floor_sigma=nf)
             return _api.encode_blocks(
                 decoded.values,
                 decoded.block_sizes,
-                exact,
+                p_use,
                 times=decoded.times,
                 tag=decoded.tags[0],
                 absolute_tolerance=_tol_for(decoded.tags[0]),
@@ -694,6 +721,7 @@ def fixed_point(
                 0,
                 "input",
                 tolerances=[_tol_for(t) for t in tags_list],
+                noise_factors=[_nf_for(t) for t in tags_list],
                 effort=effort,
             ).payload
         return _api.encode_tagged(
@@ -703,6 +731,7 @@ def fixed_point(
                     part.times,
                     part.block_sizes,
                     absolute_tolerance=_tol_for(tag),
+                    noise_floor_sigma=_nf_for(tag),
                 )
                 for tag, part in split.items()
                 if part.times is not None

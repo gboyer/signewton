@@ -420,6 +420,19 @@ def check_absolute_tolerance(absolute_tolerance: float) -> float:
     return float(absolute_tolerance)
 
 
+def check_noise_floor_sigma(noise_floor_sigma: float) -> float:
+    """Validates a non-negative finite ``noise_floor_sigma`` value."""
+    if not (
+        is_real(noise_floor_sigma)
+        and noise_floor_sigma >= 0
+        and np.isfinite(noise_floor_sigma)
+    ):
+        raise ValueError(
+            f"noise_floor_sigma must be a finite number >= 0, got {noise_floor_sigma!r}"
+        )
+    return float(noise_floor_sigma)
+
+
 @dataclass(frozen=True)
 class SeriesInput:
     """Input data and per-series options for one series in ``encode_tagged``.
@@ -433,15 +446,21 @@ class SeriesInput:
             divides the series into blocks.
         absolute_tolerance: Acceptable absolute error in this series' physical units
             (default ``0.0``, meaning none).
+        noise_floor_sigma: Optional per-series white-noise floor multiplier overriding
+            ``Params.noise_floor_sigma`` (``0.0`` disables codec noise estimation;
+            ``None`` inherits ``params.noise_floor_sigma``).
     """
 
     values: npt.ArrayLike
     times: npt.ArrayLike
     block_sizes: npt.ArrayLike | None = None
     absolute_tolerance: float = 0.0
+    noise_floor_sigma: float | None = None
 
     def __post_init__(self) -> None:
         check_absolute_tolerance(self.absolute_tolerance)
+        if self.noise_floor_sigma is not None:
+            check_noise_floor_sigma(self.noise_floor_sigma)
 
 
 def is_int(val: object) -> bool:

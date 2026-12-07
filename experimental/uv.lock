@@ -1488,7 +1488,6 @@ name = "signewton"
 version = "0.1.0"
 source = { editable = "../" }
 dependencies = [
-    { name = "numba" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1498,7 +1497,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "numba", specifier = ">=0.59" },
     { name = "numpy", specifier = ">=1.24" },
     { name = "signewton-rs", directory = "../rust" },
     { name = "zstandard", specifier = ">=0.22" },

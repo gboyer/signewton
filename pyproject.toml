@@ -9,7 +9,6 @@ authors = [{ name = "Garry Boyer" }]
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
-    "numba>=0.59",  # used by signewton.prune
     "zstandard>=0.22",
     "signewton-rs>=0.1",
 ]
@@ -83,7 +82,7 @@ markers = [
 
 [tool.ruff]
 line-length = 88
-extend-exclude = ["experimental", "signewton/prune", "docs/design/api-plan.md"]
+extend-exclude = ["experimental", "docs/design/api-plan.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "C4", "PIE", "SIM", "RUF100", "RUF021", "RUF043"]

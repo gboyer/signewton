@@ -30,6 +30,15 @@ one-series tagged group whose tag survives round-trips and single-series updates
   shifted-timestamp backfills across storage rows, use `contiguous_ranges` (computed before row
   partitioning, then clipped to each row's `[start, end)`) with `upsert`.
 
+- **Per-series noise floor (`SeriesInput.noise_floor_sigma`):** in `encode_tagged`, individual
+  series can override `Params.noise_floor_sigma` (default `None` inherits the group setting). Set
+  `noise_floor_sigma=0.0` on high-frequency or already-pruned tags while letting raw noisy tags
+  in the same group use the group noise floor.
+- **Chaining `signewton.prune` → `signewton.codec`:** pass `p.to_series_input()` (which sets
+  `absolute_tolerance = 0.35 * p.rmse` and `noise_floor_sigma = 0.0`) into `encode_tagged`, or use
+  `signewton.prune.encode_group` / `signewton.prune.encode_tagged` (`PruneSeriesInput`) for
+  automatic 90/10 `max_error` budget splitting when hard error bounds apply.
+
 ## Effort
 
 **`effort`** (1–9, default 4) sets how hard the encoder works on compression: the residual layout,

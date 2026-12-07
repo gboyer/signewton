@@ -1,8 +1,8 @@
 # SigNewton Agent Guidelines
 
 ## Project Layout & Boundaries
-- **`signewton/`**: Core Python package shipped in wheels/sdists, containing `signewton.codec` (thin Python API + pure-Python reference decoder `_reference_decoder.py` and `verify` suite over `signewton-rs`, zero `numba`) and `signewton.prune` (cardinality reduction, uses `numba`). Maintain strict typing (`mypy --strict`, `ty`).
-- **`rust/`**: Cargo workspace containing `crates/signewton-codec` (pure-Rust codec, zero Python deps), `crates/signewton-py` (`signewton-rs` PyO3 extension), and `fuzz/` (`cargo-fuzz` targets).
+- **`signewton/`**: Core Python package shipped in wheels/sdists, containing `signewton.codec` (thin Python API + pure-Python reference decoder `_reference_decoder.py` and `verify` suite over `signewton-rs`, zero `numba`) and `signewton.prune` (cardinality reduction and joint `prune`+`codec` pipelining over `signewton-rs`, zero `numba`). Maintain strict typing (`mypy --strict`, `ty`).
+- **`rust/`**: Cargo workspace containing `crates/signewton-codec` (pure-Rust codec, zero Python deps), `crates/signewton-prune` (pure-Rust pruner and `prune`+`codec` pipeline, zero Python deps), `crates/signewton-py` (`signewton-rs` PyO3 extension), and `fuzz/` (`cargo-fuzz` targets).
 - **`bench/`**: Benchmark scripts and recorded `*_RESULTS.md` snapshots.
 - **`experimental/`**: Separate `uv` project for exploration, public-dataset evaluation, and HTML/SVG report generation. Not packaged in releases.
 
@@ -14,7 +14,7 @@
 Run before merging any change:
 - **Standard CI checks**: `make check` (`ruff check`, `ruff format --check`, `experimental/` syntax/undefined-name lint + `experimental/smoke.py`, `mypy --strict signewton rust/signewton_rs.pyi`, `ty check`, and offline `pytest`).
 - **Rust checks** (required when touching `signewton/codec/`, `rust/`, or encoding/decoding):
-  - `make check-rust` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test -p signewton_codec`)
+  - `make check-rust` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test -p signewton_codec -p signewton_prune`)
   - `make fuzz-smoke` (Rust core property/mutation fuzzing + Python differential fuzzing)
 - **Public-dataset tests** (when touching the wire format, quantization, or public-dataset pipeline): `make test-public`.
 

@@ -3,6 +3,7 @@
 """Tagged (multi-series) block groups: round trips, lazy views, time blocks, validation."""
 
 from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 import pytest
@@ -745,3 +746,75 @@ def test_small_tagged_groups_effort9_never_larger_than_4_or_5():
                 signewton.codec.decode_group(blob).values, ref
             )
             np.testing.assert_array_equal(ref_decode_group(blob).values, ref)
+
+
+def test_per_series_noise_floor_sigma_and_verify():
+    """Each SeriesInput can override Params.noise_floor_sigma (including 0.0) and verify checks it."""
+    rng = np.random.default_rng(123)
+    n = 512
+    t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
+    noisy = 25.0 + 4.0 * np.sin(np.arange(n) / 35.0) + rng.normal(0.0, 0.5, n)
+    dec_noisy = np.round(noisy, 2)
+
+    inputs = {
+        "ZERO_NF": signewton.codec.SeriesInput(noisy, t, [n], noise_floor_sigma=0.0),
+        "INHERIT_NF": signewton.codec.SeriesInput(noisy, t, [n]),
+        "CUSTOM_NF": signewton.codec.SeriesInput(noisy, t, [n], noise_floor_sigma=0.25),
+        "DEC_ZERO_NF": signewton.codec.SeriesInput(
+            dec_noisy, t, [n], noise_floor_sigma=0.0
+        ),
+    }
+    params = signewton.codec.Params(noise_floor_sigma=1.0)
+    enc = signewton.codec.encode_tagged(inputs, params, order="input")
+    assert verify.encode_tagged(enc, inputs, params, order="input") == []
+    # Exact decimal check on DEC_ZERO_NF works even when group params.noise_floor_sigma > 0
+    dec_inputs = {
+        "DEC_ZERO_NF": signewton.codec.SeriesInput(
+            dec_noisy, t, [n], noise_floor_sigma=0.0
+        ),
+        "INHERIT_NF": signewton.codec.SeriesInput(noisy, t, [n]),
+    }
+    enc_dec = signewton.codec.encode_tagged(dec_inputs, params, order="input")
+    assert (
+        verify.encode_tagged(enc_dec, dec_inputs, params, order="input", decimals=2)
+        == []
+    )
+    assert (
+        verify.fixed_point(
+            enc.payload,
+            params,
+            noise_floor_sigma={
+                "ZERO_NF": 0.0,
+                "INHERIT_NF": None,
+                "CUSTOM_NF": 0.25,
+                "DEC_ZERO_NF": 0.0,
+            },
+        )
+        == []
+    )
+
+    split = signewton.codec.decode_group(enc.payload).series()
+    for tag, eff_nf in [
+        ("ZERO_NF", 0.0),
+        ("INHERIT_NF", 1.0),
+        ("CUSTOM_NF", 0.25),
+    ]:
+        alone = signewton.codec.decode_group(
+            signewton.codec.encode_blocks(
+                noisy,
+                [n],
+                signewton.codec.Params(noise_floor_sigma=eff_nf),
+                times=t,
+            ).payload
+        )
+        np.testing.assert_array_equal(split[tag].values, alone.values)
+
+    err_zero = float(np.abs(split["ZERO_NF"].values - noisy).max())
+    err_inherit = float(np.abs(split["INHERIT_NF"].values - noisy).max())
+    assert err_zero < err_inherit * 0.1
+
+    # Validation of SeriesInput.noise_floor_sigma
+    for bad_val in (-0.1, np.nan, np.inf, True, np.bool_(False)):
+        bad: Any = bad_val
+        with pytest.raises(ValueError):
+            signewton.codec.SeriesInput(noisy, t, noise_floor_sigma=bad)

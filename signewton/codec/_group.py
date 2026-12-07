@@ -22,6 +22,7 @@ from ._types import (
     UpdatedGroup,
     check_absolute_tolerance,
     check_effort,
+    check_noise_floor_sigma,
 )
 
 
@@ -96,6 +97,7 @@ def encode_tagged(
     order: str,
     tolerances: list[float] | None = None,
     effort: int = DEFAULT_EFFORT,
+    noise_factors: list[float | None] | None = None,
 ) -> EncodedGroup:
     """Encodes several tagged series into one block group, stored in ``order``."""
     if not tags:
@@ -106,6 +108,15 @@ def encode_tagged(
         else [check_absolute_tolerance(t) for t in tolerances],
         dtype=np.float64,
     )
+    nf_arr: np.ndarray | None = None
+    if noise_factors is not None and any(nf is not None for nf in noise_factors):
+        nf_arr = np.array(
+            [
+                -1.0 if nf is None else check_noise_floor_sigma(nf)
+                for nf in noise_factors
+            ],
+            dtype=np.float64,
+        )
     flat_ticks = None if ticks is None else np.concatenate(ticks).astype(np.int64)
     (payload, block_min, block_max, block_mean, starts), stored = (
         _compress._rust.encode_tagged_group(
@@ -120,6 +131,7 @@ def encode_tagged(
             tols,
             check_effort(effort),
             order,
+            nf_arr,
         )
     )
     start_times = None if starts is None else starts.view(time_dtype(time_unit))

@@ -8,6 +8,8 @@
 //! the GIL via `Python::detach`, delegates to `signewton_codec`, and converts results back into
 //! Python objects.
 
+mod prune_py;
+
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -26,10 +28,10 @@ use signewton_codec::time_rounding;
 ///
 /// `signewton.codec` and `signewton_rs` are always developed and deployed in lockstep—no cross-version
 /// ABI compatibility is intended. Bump this freely whenever the Python↔Rust boundary changes.
-const INTERFACE_VERSION: u32 = 20;
+const INTERFACE_VERSION: u32 = 22;
 
 /// Converts a `DecodeError` into a Python `ValueError` or `zstandard.ZstdError`.
-fn decode_err_to_py(py: Python<'_>, err: DecodeError) -> PyErr {
+pub(crate) fn decode_err_to_py(py: Python<'_>, err: DecodeError) -> PyErr {
     match err {
         DecodeError::InvalidFormat(msg) => PyValueError::new_err(msg),
         DecodeError::Zstd(msg) => match py
@@ -134,7 +136,7 @@ fn contiguous_ranges<'py>(
 }
 
 /// Return type of `encode_group` and `encode_tagged_group`.
-type EncodedGroupPy<'py> = (
+pub(crate) type EncodedGroupPy<'py> = (
     Bound<'py, PyBytes>,
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<f64>>,
@@ -153,7 +155,10 @@ type UpdatedGroupPy<'py> = (
 );
 
 /// Converts a core `EncodedGroup` into its Python tuple representation.
-fn encoded_group_to_py<'py>(py: Python<'py>, enc: group::EncodedGroup) -> EncodedGroupPy<'py> {
+pub(crate) fn encoded_group_to_py<'py>(
+    py: Python<'py>,
+    enc: group::EncodedGroup,
+) -> EncodedGroupPy<'py> {
     (
         PyBytes::new(py, &enc.payload),
         PyArray1::from_vec(py, enc.block_min),
@@ -248,7 +253,8 @@ fn encode_group<'py>(
 #[pyfunction]
 #[pyo3(signature = (
     tags, samples, block_sizes, series_block_counts, ticks, time_unit, time_error, min_bits,
-    max_bits, orders_mask, noise_factor, target_bits, grids, absolute_tolerances, effort, order
+    max_bits, orders_mask, noise_factor, target_bits, grids, absolute_tolerances, effort, order,
+    noise_factors = None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn encode_tagged_group<'py>(
@@ -269,6 +275,7 @@ fn encode_tagged_group<'py>(
     absolute_tolerances: PyReadonlyArray1<f64>,
     effort: u8,
     order: &str,
+    noise_factors: Option<PyReadonlyArray1<f64>>,
 ) -> PyResult<(EncodedGroupPy<'py>, Bound<'py, PyArray1<i64>>)> {
     let samples = samples.as_slice()?;
     let block_sizes = block_sizes.as_slice()?;
@@ -288,6 +295,27 @@ fn encode_tagged_group<'py>(
             "one absolute_tolerance per tag is required",
         ));
     }
+    let noise_factors_vec: Option<Vec<Option<f64>>> = match &noise_factors {
+        Some(arr) => {
+            let slice = arr.as_slice()?;
+            if slice.len() != tags.len() {
+                return Err(PyValueError::new_err(
+                    "one noise_factor per tag is required",
+                ));
+            }
+            let mut out = Vec::with_capacity(slice.len());
+            for &v in slice {
+                if !v.is_finite() {
+                    return Err(PyValueError::new_err(format!(
+                        "noise_factors entries must be finite, got {v}"
+                    )));
+                }
+                out.push((v >= 0.0).then_some(v));
+            }
+            Some(out)
+        }
+        None => None,
+    };
     let total_blocks = counts
         .iter()
         .try_fold(0usize, |acc, &c| {
@@ -335,6 +363,7 @@ fn encode_tagged_group<'py>(
             block_sizes: sizes,
             ticks: ticks_slice.map(|t| &t[sample_pos..sample_pos + n]),
             tolerance: Some((tolerance_exponent(tol), tolerance_step(tol))),
+            noise_factor: noise_factors_vec.as_ref().and_then(|v| v[i]),
         });
         block_pos += count as usize;
         sample_pos += n;
@@ -672,6 +701,7 @@ fn signewton_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate_noise, m)?)?;
     m.add_function(wrap_pyfunction!(zstd_version, m)?)?;
     m.add_function(wrap_pyfunction!(simd_path, m)?)?;
+    prune_py::register(m)?;
     // Version gate checked by `signewton/codec/_compress.py` before loading this extension.
     m.add("INTERFACE_VERSION", INTERFACE_VERSION)?;
     // Compression-policy constants re-exported by `signewton/codec/_compress.py`.

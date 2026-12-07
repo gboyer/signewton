@@ -7,7 +7,6 @@ length, single thread, best of --reps. Writes bench/PRUNE_RESULTS.md.
 """
 
 import argparse
-import os
 import platform
 import subprocess
 import sys
@@ -15,11 +14,7 @@ import time
 import warnings
 from pathlib import Path
 
-os.environ.setdefault("NUMBA_NUM_THREADS", "1")
-
 import numpy as np
-
-import tests._fresh_numba_cache  # noqa: F401  (before signewton.prune: a cache keyed on its sources)
 
 # isort: split
 import signewton.prune

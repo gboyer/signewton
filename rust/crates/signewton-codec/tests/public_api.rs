@@ -323,4 +323,102 @@ fn validation_errors() {
     assert!(contiguous_ranges(&[10, 5], None, None).is_err());
     assert!(contiguous_ranges(&[10], Some(0), None).is_err());
     assert!(contiguous_ranges(&[10], None, Some(-1)).is_err());
+    assert!(encode_tagged(
+        &[(
+            "bad_nf",
+            SeriesInput::new(&[1.0, 2.0], &[0, 1]).with_noise_floor_sigma(-0.1)
+        )],
+        TimeUnit::Seconds,
+        &TaggedOptions::default(),
+    )
+    .is_err());
+    assert!(encode_tagged(
+        &[(
+            "nan_nf",
+            SeriesInput::new(&[1.0, 2.0], &[0, 1]).with_noise_floor_sigma(f64::NAN)
+        )],
+        TimeUnit::Seconds,
+        &TaggedOptions::default(),
+    )
+    .is_err());
+}
+
+#[test]
+fn per_series_noise_floor_sigma_override_in_encode_tagged() {
+    // Generate a 512-sample noisy signal where white noise (sigma=0.5) triggers coarsening
+    // when noise_floor_sigma > 0, and stays at full 16-bit precision when overridden to 0.0.
+    let n = 512usize;
+    let mut state = 123456789u64;
+    let mut next_normal = || -> f64 {
+        let mut u = || -> f64 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64 + 1.0) / ((1u64 << 53) as f64 + 1.0)
+        };
+        (-2.0 * u().ln()).sqrt() * (2.0 * std::f64::consts::PI * u()).cos()
+    };
+    let ticks: Vec<i64> = (0..n as i64).collect();
+    let noisy: Vec<f64> = (0..n)
+        .map(|i| 50.0 + 10.0 * (i as f64 * 0.05).sin() + 0.5 * next_normal())
+        .collect();
+
+    let params = Params::default().with_noise_floor_sigma(1.0);
+    let opts = TaggedOptions::default()
+        .with_params(params)
+        .with_block_sizing(BlockSizing::Fixed(n))
+        .with_order(SeriesOrder::Input);
+
+    let enc = encode_tagged(
+        &[
+            (
+                "exact_zero_nf",
+                SeriesInput::new(&noisy, &ticks).with_noise_floor_sigma(0.0),
+            ),
+            ("inherited_nf", SeriesInput::new(&noisy, &ticks)),
+            (
+                "custom_nf",
+                SeriesInput::new(&noisy, &ticks).with_noise_floor_sigma(0.25),
+            ),
+        ],
+        TimeUnit::Seconds,
+        &opts,
+    )
+    .unwrap();
+
+    let dec = decode_group(&enc.payload).unwrap();
+    let views = dec.series().unwrap();
+    assert_eq!(views.len(), 3);
+
+    // Compare each series against standalone encode_group with its effective noise_floor_sigma.
+    for (view, eff_nf) in [(&views[0], 0.0), (&views[1], 1.0), (&views[2], 0.25)] {
+        let solo = encode_group(
+            &noisy,
+            n,
+            &EncodeOptions::default()
+                .with_params(Params::default().with_noise_floor_sigma(eff_nf))
+                .with_times(&ticks, TimeUnit::Seconds),
+        )
+        .unwrap();
+        let solo_dec = decode_group(&solo.payload).unwrap();
+        assert_eq!(view.values, solo_dec.values.as_slice());
+    }
+
+    // Series with noise_floor_sigma=0.0 must have much tighter max error than inherited_nf=1.0.
+    let err_zero = views[0]
+        .values
+        .iter()
+        .zip(noisy.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    let err_inherited = views[1]
+        .values
+        .iter()
+        .zip(noisy.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        err_zero < err_inherited * 0.1,
+        "expected err_zero ({err_zero}) << err_inherited ({err_inherited})"
+    );
 }

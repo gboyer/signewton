@@ -267,12 +267,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "signewton_prune"
+version = "0.1.0"
+dependencies = [
+ "signewton_codec",
+]
+
+[[package]]
 name = "signewton_rs"
 version = "0.1.0"
 dependencies = [
  "numpy",
  "pyo3",
  "signewton_codec",
+ "signewton_prune",
  "zstd-safe",
 ]
 

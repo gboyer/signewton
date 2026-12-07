@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 import signewton.prune
-import signewton.prune._noise
 from signewton.prune._api import rank
 
 

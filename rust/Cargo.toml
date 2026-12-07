@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/signewton-codec",
+    "crates/signewton-prune",
     "crates/signewton-py",
 ]
 exclude = ["fuzz"]
