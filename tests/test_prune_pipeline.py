@@ -5,6 +5,7 @@
 import dataclasses
 import datetime
 import warnings
+from collections.abc import Mapping
 from typing import Any, Literal
 
 import numpy as np
@@ -25,6 +26,37 @@ def _interp_max_error(
     kt = kept_t.view(np.int64) if kept_t.dtype.kind == "M" else kept_t
     interp = np.interp(ot.astype(np.float64), kt.astype(np.float64), kept_x)
     return float(np.max(np.abs(orig_x - interp)))
+
+
+def _interp_max_error_gapped(
+    orig_t: np.ndarray, orig_x: np.ndarray, kept_t: np.ndarray, kept_x: np.ndarray
+) -> float:
+    """Independent per-finite-run np.interp max deviation across gapped signals."""
+    ot = (orig_t.view(np.int64) if orig_t.dtype.kind == "M" else orig_t).astype(
+        np.float64
+    )
+    kt = (kept_t.view(np.int64) if kept_t.dtype.kind == "M" else kept_t).astype(
+        np.float64
+    )
+    worst = 0.0
+    fin_k = np.isfinite(kept_x)
+    i = 0
+    nk = len(kept_x)
+    while i < nk:
+        if not fin_k[i]:
+            i += 1
+            continue
+        j = i
+        while j < nk and fin_k[j]:
+            j += 1
+        t_seg = kt[i:j]
+        v_seg = kept_x[i:j]
+        mask = np.isfinite(orig_x) & (ot >= t_seg[0]) & (ot <= t_seg[-1])
+        if np.any(mask):
+            pred = np.interp(ot[mask], t_seg, v_seg)
+            worst = max(worst, float(np.max(np.abs(orig_x[mask] - pred))))
+        i = j
+    return worst
 
 
 def _max_block_floor(
@@ -112,12 +144,18 @@ def test_encode_group_options_time_units_and_bounds():
 
     # Fixed block_len + tag
     enc_fixed = signewton.prune.encode_group(t_ns, x, block_len=64, tag="TI-101")
-    assert enc_fixed.tags == ("TI-101",)
-    assert enc_fixed.series_block_counts is not None
-    dec_fixed = signewton.codec.decode_group(enc_fixed.payload)
+    assert isinstance(enc_fixed, signewton.prune.EncodedPrunedGroup)
+    assert isinstance(enc_fixed.diagnostics, signewton.prune.PruneDiagnostics)
+    assert isinstance(enc_fixed.group, signewton.codec.EncodedGroup)
+    assert enc_fixed.group.tags == ("TI-101",)
+    assert enc_fixed.group.series_block_counts is not None
+    assert enc_fixed.diagnostics.max_error_met is True
+    assert enc_fixed.diagnostics.max_error_exceeded is None
+    dec_fixed = signewton.codec.decode_group(enc_fixed.group.payload)
     assert dec_fixed.tags == ("TI-101",)
     assert dec_fixed.times is not None and dec_fixed.times.dtype == t_ns.dtype
     assert len(dec_fixed.values) < n
+    assert enc_fixed.diagnostics.kept_count == len(dec_fixed.values)
     p_ref = signewton.prune.prune(t_ns, x)
     floor = _max_block_floor(dec_fixed.values, dec_fixed.block_sizes, 16)
     assert _interp_max_error(t_ns, x, dec_fixed.times, dec_fixed.values) <= (
@@ -126,8 +164,8 @@ def test_encode_group_options_time_units_and_bounds():
 
     # Default TimeBlockSizing
     enc_auto = signewton.prune.encode_group(t_ns, x)
-    assert enc_auto.tags is None
-    dec_auto = signewton.codec.decode_group(enc_auto.payload)
+    assert enc_auto.group.tags is None
+    dec_auto = signewton.codec.decode_group(enc_auto.group.payload)
     assert dec_auto.times is not None and dec_auto.times.dtype == t_ns.dtype
     assert np.sum(dec_auto.block_sizes) == len(dec_auto.values)
 
@@ -139,7 +177,7 @@ def test_encode_group_options_time_units_and_bounds():
     enc_ticks = signewton.prune.encode_group(
         t_ticks, x, block_sizing=sizing, time_unit="s"
     )
-    dec_ticks = signewton.codec.decode_group(enc_ticks.payload)
+    dec_ticks = signewton.codec.decode_group(enc_ticks.group.payload)
     assert dec_ticks.times is not None
     assert dec_ticks.times.dtype == np.dtype("datetime64[s]")
     expected_sizes = signewton.codec.time_block_sizes(dec_ticks.times, sizing)
@@ -173,7 +211,7 @@ def test_direct_90_10_split_equivalence():
         times=p_90.times,
         absolute_tolerance=tol,
     )
-    assert enc_pipe.payload == enc_manual.payload
+    assert enc_pipe.group.payload == enc_manual.payload
 
 
 def test_end_to_end_max_error_when_slack_above_codec_floor():
@@ -191,7 +229,9 @@ def test_end_to_end_max_error_when_slack_above_codec_floor():
             params=signewton.codec.Params(noise_floor_sigma=1.0),
             max_error=0.4,
         )
-    dec_tight = signewton.codec.decode_group(enc_tight.payload)
+    assert enc_tight.diagnostics.max_error_met is True
+    assert enc_tight.diagnostics.max_error_exceeded is None
+    dec_tight = signewton.codec.decode_group(enc_tight.group.payload)
     assert dec_tight.times is not None
     assert _interp_max_error(t, noisy, dec_tight.times, dec_tight.values) <= 0.4 + 1e-12
 
@@ -202,7 +242,8 @@ def test_end_to_end_max_error_when_slack_above_codec_floor():
         params=signewton.codec.Params(noise_floor_sigma=1.0),
         max_error=2.5,
     )
-    dec_loose = signewton.codec.decode_group(enc_loose.payload)
+    assert enc_loose.diagnostics.max_error_met is True
+    dec_loose = signewton.codec.decode_group(enc_loose.group.payload)
     assert dec_loose.times is not None
     assert _interp_max_error(t, noisy, dec_loose.times, dec_loose.values) <= 2.5 + 1e-12
 
@@ -216,8 +257,11 @@ def test_end_to_end_max_error_when_slack_above_codec_floor():
             block_sizing=256,
             order="input",
         )
-    split = signewton.codec.decode_group(enc_tag.payload).series()
+    assert isinstance(enc_tag, signewton.prune.EncodedPrunedTagged)
+    assert isinstance(enc_tag.diagnostics, Mapping)
+    split = signewton.codec.decode_group(enc_tag.group.payload).series()
     for tag, bound in [("TIGHT", 0.4), ("LOOSE", 2.5)]:
+        assert enc_tag.diagnostics[tag].max_error_met is True
         part = split[tag]
         assert part.times is not None
         assert _interp_max_error(t, noisy, part.times, part.values) <= bound + 1e-12, (
@@ -225,14 +269,40 @@ def test_end_to_end_max_error_when_slack_above_codec_floor():
         )
 
 
+def test_floor_reserve_pressure_signal_and_50_50_cap():
+    """Tight bounds reserve global_floor up to 50/50 (meeting E on 0..10 bar, E=0.001) and cap at 50/50."""
+    n = 2000
+    t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
+    pressure = 5.0 + 5.0 * np.sin(2.0 * np.pi * np.arange(n) / 400.0)
+
+    with warnings.catch_warnings(record=True) as caught_p:
+        warnings.simplefilter("always")
+        enc_p = signewton.prune.encode_group(
+            t, pressure, block_len=256, max_error=0.001
+        )
+    assert not any("codec precision floor" in str(w.message) for w in caught_p)
+    assert enc_p.diagnostics.max_error_met is True
+    assert enc_p.diagnostics.max_error_exceeded is None
+    dec_p = signewton.codec.decode_group(enc_p.group.payload)
+    assert dec_p.times is not None
+    assert _interp_max_error(t, pressure, dec_p.times, dec_p.values) <= 0.001 + 1e-12
+
+    # When global_floor > 0.50*E, reserve caps at 50/50 instead of squeezing pruner down to 0
+    x = 1000.0 * np.sin(np.arange(n) / 40.0)
+    e_cap = 0.04  # global_floor ~= 0.0305 > 0.5 * 0.04 = 0.02
+    enc_cap = signewton.prune.encode_group(t, x, block_len=256, max_error=e_cap)
+    p_half = signewton.prune.prune(t, x, max_error=0.5 * e_cap)
+    assert enc_cap.diagnostics.kept_count == len(p_half)
+
+
 @pytest.mark.parametrize(
     ("amp", "bound"),
     [(1000.0, 0.005), (1000.0, 0.002), (100.0, 0.0005), (50.0, 0.0)],
 )
-def test_codec_floor_overshoot_warns_when_slack_below_16bit_step(
+def test_codec_floor_overshoot_warns_when_floor_exceeds_50_50_budget(
     amp: float, bound: float
 ):
-    """When 0.1*E < range/65535 on continuous floats, codec rounding exceeds E and warns."""
+    """When floor > 0.5*E on continuous floats, codec rounding exceeds E, flips diagnostics, and warns."""
     n = 2000
     t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
     x = amp * np.sin(np.arange(n) / 40.0)
@@ -240,23 +310,31 @@ def test_codec_floor_overshoot_warns_when_slack_below_16bit_step(
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         enc = signewton.prune.encode_group(t, x, block_len=256, max_error=bound)
-    dec = signewton.codec.decode_group(enc.payload)
+    dec = signewton.codec.decode_group(enc.group.payload)
     assert dec.times is not None
     err = _interp_max_error(t, x, dec.times, dec.values)
     assert err > bound
+    assert enc.diagnostics.max_error_met is False
+    assert enc.diagnostics.max_error_exceeded == pytest.approx(err)
     assert any("codec precision floor" in str(w.message) for w in caught)
 
-    # Same check through encode_tagged
+    # Same check through encode_tagged with tag attribution
     with warnings.catch_warnings(record=True) as caught_tag:
         warnings.simplefilter("always")
         enc_t = signewton.prune.encode_tagged(
             {"S": signewton.prune.PruneSeriesInput(x, t, max_error=bound)},
             block_sizing=256,
         )
-    dec_t = signewton.codec.decode_group(enc_t.payload).series()["S"]
+    dec_t = signewton.codec.decode_group(enc_t.group.payload).series()["S"]
     assert dec_t.times is not None
-    assert _interp_max_error(t, x, dec_t.times, dec_t.values) > bound
-    assert any("codec precision floor" in str(w.message) for w in caught_tag)
+    err_t = _interp_max_error(t, x, dec_t.times, dec_t.values)
+    assert err_t > bound
+    assert enc_t.diagnostics["S"].max_error_met is False
+    assert enc_t.diagnostics["S"].max_error_exceeded == pytest.approx(err_t)
+    assert any(
+        "codec precision floor" in str(w.message) and "'S'" in str(w.message)
+        for w in caught_tag
+    )
 
 
 def test_exact_decimal_grid_does_not_false_warn_on_tight_max_error():
@@ -269,7 +347,9 @@ def test_exact_decimal_grid_does_not_false_warn_on_tight_max_error():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         enc = signewton.prune.encode_group(t, dec_grid, max_error=0.0)
-    dec = signewton.codec.decode_group(enc.payload)
+    assert enc.diagnostics.max_error_met is True
+    assert enc.diagnostics.max_error_exceeded is None
+    dec = signewton.codec.decode_group(enc.group.payload)
     assert dec.times is not None
     assert _interp_max_error(t, dec_grid, dec.times, dec.values) == 0.0
     assert not any("codec precision floor" in str(w.message) for w in caught)
@@ -279,7 +359,7 @@ def test_exact_decimal_grid_does_not_false_warn_on_tight_max_error():
 @pytest.mark.parametrize("seed", [0, 1, 121, 188])
 def test_zero_fraction_obeys_pruned_plus_codec_floor_bound(seed: int):
     """With max_error_codec_fraction=0.0, total error is bounded by E + block_range/65535
-    and warns if and only if true end-to-end max_error exceeds E."""
+    and warns/flips diagnostics if and only if true end-to-end max_error exceeds E."""
     rng = np.random.default_rng(seed)
     n = 400
     t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
@@ -291,7 +371,7 @@ def test_zero_fraction_obeys_pruned_plus_codec_floor_bound(seed: int):
         enc = signewton.prune.encode_group(
             t, noisy, max_error=bound, max_error_codec_fraction=0.0
         )
-    dec = signewton.codec.decode_group(enc.payload)
+    dec = signewton.codec.decode_group(enc.group.payload)
     assert dec.times is not None
     floor = _max_block_floor(dec.values, dec.block_sizes, 16)
     err = _interp_max_error(t, noisy, dec.times, dec.values)
@@ -299,6 +379,11 @@ def test_zero_fraction_obeys_pruned_plus_codec_floor_bound(seed: int):
     warned = any("codec precision floor" in str(w.message) for w in caught)
     exceeded = err > bound * (1.0 + 1e-12)
     assert warned == exceeded
+    assert enc.diagnostics.max_error_met == (not exceeded)
+    if exceeded:
+        assert enc.diagnostics.max_error_exceeded == pytest.approx(err)
+    else:
+        assert enc.diagnostics.max_error_exceeded is None
     if seed in (121, 188):
         assert exceeded
         assert warned
@@ -318,7 +403,7 @@ def test_codec_floor_warning_has_no_false_positives_or_negatives():
             enc = signewton.prune.encode_group(
                 t, noisy, max_error=bound, max_error_codec_fraction=0.0
             )
-        dec = signewton.codec.decode_group(enc.payload)
+        dec = signewton.codec.decode_group(enc.group.payload)
         assert dec.times is not None
         floor = _max_block_floor(dec.values, dec.block_sizes, 16)
         err = _interp_max_error(t, noisy, dec.times, dec.values)
@@ -357,13 +442,14 @@ def test_mixed_encode_tagged_and_orders():
     seen_orders: dict[str, tuple[str, ...] | None] = {}
     for order in orders:
         enc = signewton.prune.encode_tagged(inputs, order=order)
-        seen_orders[order] = enc.tags
-        dec = signewton.codec.decode_group(enc.payload)
-        assert dec.tags == enc.tags
+        seen_orders[order] = enc.group.tags
+        assert set(enc.diagnostics) == {"A_PRUNE"}
+        dec = signewton.codec.decode_group(enc.group.payload)
+        assert dec.tags == enc.group.tags
         if order == "input":
-            assert enc.tags == tuple(inputs)
+            assert enc.group.tags == tuple(inputs)
         elif order == "tag":
-            assert list(enc.tags or ()) == sorted(inputs, key=str.encode)
+            assert list(enc.group.tags or ()) == sorted(inputs, key=str.encode)
         split = dec.series()
         assert set(split) == set(inputs)
         np.testing.assert_array_equal(split["B_RAW_EXPLICIT"].values, sig_b)
@@ -405,7 +491,7 @@ def test_include_regular_intervals_exactness_and_refit():
         include_regular_intervals=step,
         params=signewton.codec.Params(noise_floor_sigma=1.0),
     )
-    dec = signewton.codec.decode_group(enc.payload)
+    dec = signewton.codec.decode_group(enc.group.payload)
     assert dec.times is not None
     p_ref = signewton.prune.prune(t, x, include_regular_intervals=step)
     np.testing.assert_array_equal(dec.times, p_ref.times)
@@ -419,7 +505,7 @@ def test_include_regular_intervals_exactness_and_refit():
             )
         }
     )
-    split_td = signewton.codec.decode_group(enc_td.payload).series()["TD"]
+    split_td = signewton.codec.decode_group(enc_td.group.payload).series()["TD"]
     assert split_td.times is not None
     np.testing.assert_array_equal(split_td.times, p_ref.times)
     np.testing.assert_array_equal(split_td.values, p_ref.values)
@@ -438,7 +524,7 @@ def test_include_regular_intervals_exactness_and_refit():
         time_unit="s",
         order="input",
     )
-    split = signewton.codec.decode_group(enc_tag.payload).series()
+    split = signewton.codec.decode_group(enc_tag.group.payload).series()
     assert split["IV"].times is not None
     np.testing.assert_array_equal(split["IV"].times.view(np.int64), p_ref_s.times)
     np.testing.assert_array_equal(split["IV"].values, p_ref_s.values)
@@ -471,7 +557,7 @@ def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it(seed: int):
             order="input",
         )
     assert any("below the noise" in str(w.message) for w in caught)
-    split_mix = signewton.codec.decode_group(enc_mix.payload).series()
+    split_mix = signewton.codec.decode_group(enc_mix.group.payload).series()
     pruned_part = split_mix["PRUNED"]
     assert pruned_part.times is not None
     floor = _max_block_floor(pruned_part.values, pruned_part.block_sizes, 16)
@@ -480,9 +566,12 @@ def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it(seed: int):
     warned_floor = any("codec precision floor" in str(w.message) for w in caught)
     exceeded = err > 0.25 * (1.0 + 1e-12)
     assert warned_floor == exceeded
+    assert enc_mix.diagnostics["PRUNED"].max_error_met == (not exceeded)
+    assert "RAW" not in enc_mix.diagnostics
     if seed == 123:
         assert exceeded
         assert warned_floor
+        assert any("'PRUNED'" in str(w.message) for w in caught)
     alone_raw = signewton.codec.decode_group(
         signewton.codec.encode_blocks(
             noisy, [400], signewton.codec.Params(noise_floor_sigma=1.0), times=t
@@ -499,43 +588,102 @@ def test_pipeline_empty_short_constant_nan_and_relaxation():
 
     # Empty: TimeBlockSizing returns 0-block group; block_len rejects empty
     enc_empty = signewton.prune.encode_group(t[:0], noisy[:0])
-    assert len(signewton.codec.decode_group(enc_empty.payload).values) == 0
+    assert len(signewton.codec.decode_group(enc_empty.group.payload).values) == 0
     with pytest.raises(ValueError, match="non-empty"):
         signewton.prune.encode_group(t[:0], noisy[:0], block_len=16)
 
     # Short lengths 1..3
     for k in (1, 2, 3):
         dec_k = signewton.codec.decode_group(
-            signewton.prune.encode_group(t[:k], dec_grid[:k]).payload
+            signewton.prune.encode_group(t[:k], dec_grid[:k]).group.payload
         )
         np.testing.assert_array_equal(dec_k.values, dec_grid[:k])
 
     # Constant & all-NaN & gapped
     dec_const = signewton.codec.decode_group(
-        signewton.prune.encode_group(t[:100], np.full(100, 7.25)).payload
+        signewton.prune.encode_group(t[:100], np.full(100, 7.25)).group.payload
     )
     assert np.all(dec_const.values == 7.25)
 
     dec_nan = signewton.codec.decode_group(
-        signewton.prune.encode_group(t[:50], np.full(50, np.nan)).payload
+        signewton.prune.encode_group(t[:50], np.full(50, np.nan)).group.payload
     )
     assert np.isnan(dec_nan.values).all()
 
     gapped = noisy[:120].copy()
     gapped[30:40] = np.nan
+    gapped[75:80] = np.inf
     enc_gap = signewton.prune.encode_tagged(
-        {"GAP": signewton.prune.PruneSeriesInput(gapped, t[:120])}
+        {"GAP": signewton.prune.PruneSeriesInput(gapped, t[:120], max_error=0.5)}
     )
-    assert np.isnan(signewton.codec.decode_group(enc_gap.payload).values).any()
+    dec_gap = signewton.codec.decode_group(enc_gap.group.payload).series()["GAP"]
+    assert np.isnan(dec_gap.values).any()
+    assert dec_gap.times is not None
+    err_gap = _interp_max_error_gapped(t[:120], gapped, dec_gap.times, dec_gap.values)
+    assert enc_gap.diagnostics["GAP"].max_error_met == (err_gap <= 0.5 * (1.0 + 1e-12))
 
-    # Tight max_points triggers relaxation cleanly
-    with pytest.warns(UserWarning, match="below the noise"):
-        enc_relax = signewton.prune.encode_group(t, noisy, max_error=0.5, max_points=12)
-    assert len(signewton.codec.decode_group(enc_relax.payload).values) <= 12
+    # Tight max_points triggers relaxation -> diagnostics and warning report end-to-end unmet max_error
+    with warnings.catch_warnings(record=True) as caught_relax:
+        warnings.simplefilter("always")
+        enc_relax = signewton.prune.encode_group(t, noisy, max_error=0.5, max_points=20)
+    dec_relax = signewton.codec.decode_group(enc_relax.group.payload)
+    assert len(dec_relax.values) <= 20
+    assert dec_relax.times is not None
+    err_relax = _interp_max_error(t, noisy, dec_relax.times, dec_relax.values)
+    assert err_relax > 0.5
+    assert enc_relax.diagnostics.max_error_met is False
+    assert enc_relax.diagnostics.max_error_exceeded == pytest.approx(err_relax)
+    assert any("below the noise" in str(w.message) for w in caught_relax)
+    assert any("max_error=0.5 not met" in str(w.message) for w in caught_relax)
 
     # codec_tolerance_ratio=0.0 still works
     enc_r0 = signewton.prune.encode_group(t, noisy, codec_tolerance_ratio=0.0)
-    assert len(signewton.codec.decode_group(enc_r0.payload).values) > 0
+    assert len(signewton.codec.decode_group(enc_r0.group.payload).values) > 0
+
+
+def test_refit_and_tagged_warning_attribution():
+    """Refit pushing past max_error reports max_error_met=False and warns; encode_tagged names only the failing tag."""
+    rng = np.random.default_rng(1)
+    n = 400
+    t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
+    noisy = 10.0 * np.sin(np.arange(n) / 15.0) + rng.normal(0.0, 0.8, n)
+
+    with warnings.catch_warnings(record=True) as caught_refit:
+        warnings.simplefilter("always")
+        enc_refit = signewton.prune.encode_group(t, noisy, max_error=1.0, refit=True)
+    dec_refit = signewton.codec.decode_group(enc_refit.group.payload)
+    assert dec_refit.times is not None
+    err_refit = _interp_max_error(t, noisy, dec_refit.times, dec_refit.values)
+    assert err_refit > 1.0
+    assert enc_refit.diagnostics.max_error_met is False
+    assert enc_refit.diagnostics.max_error_exceeded == pytest.approx(err_refit)
+    assert any(
+        ("max_error=1" in str(w.message))
+        and ("not met" in str(w.message) or "refit" in str(w.message))
+        for w in caught_refit
+    )
+
+    with warnings.catch_warnings(record=True) as caught_tag:
+        warnings.simplefilter("always")
+        enc_tag = signewton.prune.encode_tagged(
+            {
+                "OK_SERIES": signewton.prune.PruneSeriesInput(noisy, t, max_error=2.5),
+                "PRESSURE_BAD": signewton.prune.PruneSeriesInput(
+                    noisy, t, max_error=0.5, max_points=20
+                ),
+                "RAW_SER": signewton.codec.SeriesInput(noisy, t),
+            }
+        )
+    assert enc_tag.diagnostics["OK_SERIES"].max_error_met is True
+    assert enc_tag.diagnostics["OK_SERIES"].max_error_exceeded is None
+    assert enc_tag.diagnostics["PRESSURE_BAD"].max_error_met is False
+    assert enc_tag.diagnostics["PRESSURE_BAD"].max_error_exceeded is not None
+    assert "RAW_SER" not in enc_tag.diagnostics
+    bad_msgs = [str(w.message) for w in caught_tag if "not met" in str(w.message)]
+    assert len(bad_msgs) == 1
+    assert "'PRESSURE_BAD'" in bad_msgs[0]
+    assert "OK_SERIES" not in bad_msgs[0]
+    assert "RAW_SER" not in bad_msgs[0]
 
 
 def test_pipeline_max_points_gap_warning():
@@ -661,7 +809,8 @@ def test_pipeline_rejects_invalid_combinations_and_types():
         {"R": signewton.codec.SeriesInput(x, t)},
         params=signewton.codec.Params(time_error=0.05),
     )
-    assert len(signewton.codec.decode_group(enc_raw.payload).values) == len(x)
+    assert enc_raw.diagnostics == {}
+    assert len(signewton.codec.decode_group(enc_raw.group.payload).values) == len(x)
 
     # Non-PruneSeriesInput/SeriesInput & empty mapping
     bad_series: Any = {"BAD": (x, t)}

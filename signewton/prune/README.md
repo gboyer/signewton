@@ -214,15 +214,19 @@ pruned vertices into `signewton.codec` without redundant codec noise estimation:
   extra noise-floor coarsening step; non-grid floats are still subject to the codec's 16-bit
   precision floor `block_range / bits_divisor(max_quantize_bits)`).
 - **Combined (`signewton.prune.encode_group` / `signewton.prune.encode_tagged`):** runs pruning and
-  encoding in one GIL-detached Rust call (`params.time_error` must be `0`). When `max_error=E` is
-  set without `include_regular_intervals`, it splits the budget **90/10** (`0.90 * E` to `prune`,
-  `min(0.35 * p.rmse, 0.10 * E)` to `codec`, with `noise_floor_sigma=0.0`). Because `signewton.codec`
-  still quantizes non-grid floats to its 16-bit precision floor
-  (`block_range / bits_divisor(max_quantize_bits)`, e.g. `block_range / 65,535` at 16 bits), the
-  true end-to-end bound is `pruned.max_error + max(tol, block_range / bits_divisor(max_quantize_bits))`
-  (exact on detected decimal/binary/rational grids). Whenever `E - pruned.max_error` is smaller than
-  that codec precision floor and the actual decoded curve push end-to-end error past `E`,
-  `encode_group` / `encode_tagged` emit a `UserWarning`.
+  encoding in one GIL-detached Rust call (`params.time_error` must be `0`), returning
+  `EncodedPrunedGroup(group, diagnostics)` or `EncodedPrunedTagged(group, diagnostics)`. When
+  `max_error=E` is set without `include_regular_intervals`, it starts from a **90/10** split and
+  automatically widens the codec share up to a **50/50** cap when the codec's precision floor
+  (`range / bits_divisor(max_quantize_bits)`, e.g. `range / 65,535` at 16 bits) exceeds `0.10 * E`
+  (`codec_share = max(0.10 * E, min(0.50 * E, global_floor))`, with `0.35 * p.rmse` tolerance and
+  `noise_floor_sigma=0.0`). At very tight tolerances relative to range where even 50/50 leaves the
+  codec floor too coarse—or when `max_points` relaxation or `refit` leaves end-to-end error above
+  `E`—`diagnostics.max_error_met` is `False`, `diagnostics.max_error_exceeded` holds the measured
+  end-to-end max error, and `encode_group` / `encode_tagged` emit a `UserWarning` (naming the tag
+  in `encode_tagged`). When `max_error_met` is `True`, total error on non-grid floats stays within
+  `E` (and bounded by `pruned.max_error + max(tol, block_range / bits_divisor(max_quantize_bits))`,
+  exact on detected decimal/binary/rational grids).
   `encode_tagged` accepts both `PruneSeriesInput` and pass-through `signewton.codec.SeriesInput`
   (e.g., to skip pruning on high-frequency waveforms in the same block group).
 

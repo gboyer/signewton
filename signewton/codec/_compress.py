@@ -9,7 +9,7 @@ from typing import Literal, NamedTuple, Protocol, cast
 
 import numpy as np
 
-RUST_INTERFACE_VERSION: int = 24
+RUST_INTERFACE_VERSION: int = 25
 """Lockstep version guard matching ``signewton_rs.INTERFACE_VERSION``.
 
 ``signewton.codec`` and ``signewton_rs`` are always developed and deployed in lockstep
@@ -422,21 +422,22 @@ class _RustAccelerator(Protocol):
         codec_tolerance_ratio: float = 0.35,
         max_error_codec_fraction: float = 0.10,
     ) -> tuple[
-        bytes,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray,
-        np.ndarray | None,
-        float,
-        int,
-        int,
-        int,
-        int,
-        int,
-        float,
-        bool,
-        float,
-        float | None,
+        tuple[bytes, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None],
+        tuple[
+            float,
+            int,
+            int,
+            int,
+            int,
+            int,
+            float,
+            float,
+            float,
+            bool,
+            bool,
+            bool,
+            float | None,
+        ],
     ]: ...
 
     def prune_encode_tagged(
@@ -477,7 +478,21 @@ class _RustAccelerator(Protocol):
         np.ndarray,
         np.ndarray,
         list[
-            tuple[float, int, int, int, int, int, float, bool, float, float | None]
+            tuple[
+                float,
+                int,
+                int,
+                int,
+                int,
+                int,
+                float,
+                float,
+                float,
+                bool,
+                bool,
+                bool,
+                float | None,
+            ]
             | None
         ],
     ]: ...

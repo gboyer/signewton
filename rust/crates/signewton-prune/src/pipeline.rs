@@ -28,6 +28,10 @@ pub const DEFAULT_CODEC_TOLERANCE_RATIO: f64 = 0.35;
 /// Default fraction of `max_error` reserved for codec quantization (`0.10`, 90/10 split).
 pub const DEFAULT_MAX_ERROR_CODEC_FRACTION: f64 = 0.10;
 
+/// Cap on the fraction of `max_error` automatically shifted to the codec (`0.50`, 50/50 split)
+/// when the codec's global precision floor exceeds `max_error_codec_fraction * max_error`.
+pub const MAX_AUTO_CODEC_FRACTION: f64 = 0.50;
+
 /// Divisor of a block's range in the codec precision floor (`ENCODER.md §6`).
 pub fn bits_divisor(max_bits: u8) -> f64 {
     if max_bits >= 16 {
@@ -61,6 +65,12 @@ pub fn max_block_codec_floor(values: &[f64], block_sizes: &[usize], max_bits: u8
         }
     }
     worst
+}
+
+/// Whole-series codec precision floor (`global_range / bits_divisor(max_bits)`) using half-scaled
+/// arithmetic so extreme spans never overflow.
+pub fn global_codec_floor(values: &[f64], max_bits: u8) -> f64 {
+    max_block_codec_floor(values, &[values.len()], max_bits)
 }
 
 /// Computes the exact end-to-end max interpolation error between original finite samples and the
@@ -113,15 +123,15 @@ pub fn end_to_end_max_error(
     worst
 }
 
-/// Checks whether codec quantization pushed end-to-end max interpolation error past
-/// `requested_max_error`.
+/// Checks whether the compressed curve's end-to-end max interpolation error exceeded
+/// `requested_max_error`, returning `Some(actual_max_error)` when `actual > E * (1 + 1e-12)`.
 ///
-/// Skips decoding completely unless the codec's precision floor (`range / bits_divisor(max_bits)`,
-/// or any `target_bits_per_sample` cap) exceeds the leftover slack `(E - pruned_max_error)`.
-/// On that rare path, decodes once via `decode_fn`, measures true end-to-end error via
-/// [`end_to_end_max_error`], and returns `Some(actual_max_error)` iff `actual > E * (1 + 1e-12)`.
+/// Skips decoding on the common fast path where the pruner met `E`, `refit` is off,
+/// `target_bits_per_sample` is unset, and `max_block_codec_floor <= (E - pruned_max_error)`.
+/// Otherwise decodes once via `decode_fn` and measures true end-to-end error via
+/// [`end_to_end_max_error`].
 #[allow(clippy::too_many_arguments)]
-pub fn measure_codec_max_error_overshoot<F>(
+pub fn measure_max_error_exceeded<F>(
     orig_times: &[i64],
     orig_values: &[f64],
     kept_indices: &[usize],
@@ -132,6 +142,7 @@ pub fn measure_codec_max_error_overshoot<F>(
     has_target_bits: bool,
     requested_max_error: Option<f64>,
     pruned_max_error_met: bool,
+    refit: bool,
     decode_fn: F,
 ) -> Result<Option<f64>, FluxError>
 where
@@ -140,17 +151,12 @@ where
     let Some(e) = requested_max_error else {
         return Ok(None);
     };
-    if !pruned_max_error_met {
-        return Ok(None);
-    }
-    let slack = (e - pruned_max_error).max(0.0);
-    let floor = if has_target_bits {
-        f64::INFINITY
-    } else {
-        max_block_codec_floor(pruned_values, block_sizes, max_bits)
-    };
-    if floor <= slack * (1.0 + 1e-12) {
-        return Ok(None);
+    if pruned_max_error_met && !refit && !has_target_bits {
+        let slack = (e - pruned_max_error).max(0.0);
+        let floor = max_block_codec_floor(pruned_values, block_sizes, max_bits);
+        if floor <= slack * (1.0 + 1e-12) {
+            return Ok(None);
+        }
     }
     let decoded = decode_fn()?;
     let actual = end_to_end_max_error(orig_times, orig_values, kept_indices, &decoded);
@@ -244,13 +250,15 @@ impl PipelineOptions {
     }
 }
 
-/// Prunes `(times, values)` and derives the codec `absolute_tolerance` using the 90/10 `max_error`
-/// budget split when applicable, returning `(PrunedIndices, codec_tolerance)`.
-pub fn prune_indices_for_codec(
+/// Prunes `(times, values)` and derives the codec `absolute_tolerance` using `max_quantize_bits`
+/// to reserve up to `MAX_AUTO_CODEC_FRACTION` (`50%`) of `max_error` when `global_codec_floor`
+/// exceeds `max_error_codec_fraction * max_error`.
+pub fn prune_indices_for_codec_with_bits(
     times: &[i64],
     values: &[f64],
     prune_opts: &PruneOptions,
     pipeline_opts: &PipelineOptions,
+    max_quantize_bits: u8,
 ) -> Result<(PrunedIndices, f64), PruneError> {
     pipeline_opts.validate()?;
     if let Some(me) = prune_opts.max_error {
@@ -265,7 +273,11 @@ pub fn prune_indices_for_codec(
 
     if split_budget {
         let e = prune_opts.max_error.unwrap();
-        let prune_e = (1.0 - pipeline_opts.max_error_codec_fraction) * e;
+        let global_floor = global_codec_floor(values, max_quantize_bits);
+        let base_codec_share = pipeline_opts.max_error_codec_fraction * e;
+        let max_auto_codec_share = MAX_AUTO_CODEC_FRACTION * e;
+        let codec_share = base_codec_share.max(global_floor.min(max_auto_codec_share));
+        let prune_e = (e - codec_share).max(0.0);
         let mut res = prune_axis(
             TimeAxis::Int64(times),
             values,
@@ -300,6 +312,17 @@ pub fn prune_indices_for_codec(
         let tol = res.codec_tolerance(pipeline_opts.codec_tolerance_ratio, prune_opts.max_error)?;
         Ok((res, tol))
     }
+}
+
+/// Prunes `(times, values)` and derives the codec `absolute_tolerance` using the default 16-bit
+/// precision floor and 90/10 (up to 50/50) `max_error` budget split when applicable.
+pub fn prune_indices_for_codec(
+    times: &[i64],
+    values: &[f64],
+    prune_opts: &PruneOptions,
+    pipeline_opts: &PipelineOptions,
+) -> Result<(PrunedIndices, f64), PruneError> {
+    prune_indices_for_codec_with_bits(times, values, prune_opts, pipeline_opts, 16)
 }
 
 /// Prunes `(times, values)` and derives the codec `absolute_tolerance` using the 90/10 `max_error`
@@ -418,11 +441,13 @@ pub struct PruneDiagnostics {
     pub rmse: f64,
     pub max_error: f64,
     pub rmse_met: bool,
+    /// Whether end-to-end max interpolation error met `max_error` (`true` when unset or unmet == `None`).
     pub max_error_met: bool,
     pub max_points_met: bool,
-    /// Actual decoded end-to-end max interpolation error whenever codec quantization pushed it
-    /// past the requested `max_error` budget, or `None` when within budget (or unchecked).
-    pub codec_max_error_exceeded: Option<f64>,
+    /// Measured end-to-end max interpolation error whenever it exceeded the requested `max_error`
+    /// budget (whether due to `max_points` relaxation, `refit`, or codec quantization), or `None`
+    /// when within budget or unset.
+    pub max_error_exceeded: Option<f64>,
 }
 
 /// Result of [`encode_group`], containing the compressed block group and prune diagnostics.
@@ -543,7 +568,13 @@ pub fn encode_group_with_sizing(
         )));
     }
     validate_group_sizing(sizing)?;
-    let (pruned, tol) = prune_indices_for_codec(times, values, prune_opts, pipeline_opts)?;
+    let (pruned, tol) = prune_indices_for_codec_with_bits(
+        times,
+        values,
+        prune_opts,
+        pipeline_opts,
+        encode_opts.params.max_quantize_bits,
+    )?;
     let kept_times: Vec<i64> = pruned.indices.iter().map(|&idx| times[idx]).collect();
 
     let mut codec_opts = encode_opts.clone();
@@ -574,7 +605,7 @@ pub fn encode_group_with_sizing(
         }
     };
 
-    let exceeded = measure_codec_max_error_overshoot(
+    let exceeded = measure_max_error_exceeded(
         times,
         values,
         &pruned.indices,
@@ -585,8 +616,10 @@ pub fn encode_group_with_sizing(
         codec_opts.params.target_bits_per_sample.is_some(),
         prune_opts.max_error,
         pruned.max_error_met,
+        prune_opts.refit,
         || codec_decode_group(&enc.payload).map(|d| d.values),
     )?;
+    let e2e_met = prune_opts.max_error.is_none() || exceeded.is_none();
 
     let diagnostics = PruneDiagnostics {
         kept_count: pruned.indices.len(),
@@ -599,9 +632,9 @@ pub fn encode_group_with_sizing(
         rmse: pruned.rmse,
         max_error: pruned.max_error,
         rmse_met: pruned.rmse_met,
-        max_error_met: pruned.max_error_met,
+        max_error_met: e2e_met,
         max_points_met: pruned.max_points_met,
-        codec_max_error_exceeded: exceeded,
+        max_error_exceeded: exceeded,
     };
     Ok(EncodedPrunedGroup {
         group: enc,
@@ -611,10 +644,10 @@ pub fn encode_group_with_sizing(
 
 /// Prunes `(times, values)` and encodes the kept points into a compressed block group.
 ///
-/// Disables the codec's noise floor (`noise_floor_sigma = 0.0`), splits `max_error` 90/10 when
-/// applicable, and populates `diagnostics.codec_max_error_exceeded` if the codec's precision floor
-/// (`block_range / bits_divisor(max_quantize_bits)`) pushes end-to-end max interpolation error past
-/// `max_error`.
+/// Disables the codec's noise floor (`noise_floor_sigma = 0.0`), splits `max_error` 90/10 (or up
+/// to 50/50 when `global_codec_floor` exceeds `0.1 * max_error`), and populates
+/// `diagnostics.max_error_met` and `diagnostics.max_error_exceeded` whenever end-to-end max
+/// interpolation error exceeds `max_error`.
 pub fn encode_group(
     times: &[i64],
     values: &[f64],
@@ -647,6 +680,8 @@ enum PreparedEntry<'a> {
         block_sizes: Vec<i64>,
         tol: (i16, f64),
         requested_max_error: Option<f64>,
+        pruned_max_error_met: bool,
+        refit: bool,
     },
     Raw {
         tag: &'a str,
@@ -699,8 +734,13 @@ pub fn encode_tagged_with_sizing(
                     "series {tag:?}: block_sizes cannot be set when prune is enabled"
                 ))));
             }
-            let (pruned, tol) =
-                prune_indices_for_codec(item.times, item.values, &prune_opts, &item.pipeline)?;
+            let (pruned, tol) = prune_indices_for_codec_with_bits(
+                item.times,
+                item.values,
+                &prune_opts,
+                &item.pipeline,
+                params.max_quantize_bits,
+            )?;
             let kept_times: Vec<i64> = pruned.indices.iter().map(|&idx| item.times[idx]).collect();
             let block_sizes = match sizing {
                 GroupBlockSizing::Fixed(bl) => fixed_block_sizes(kept_times.len(), *bl),
@@ -728,7 +768,7 @@ pub fn encode_tagged_with_sizing(
                 rmse_met: pruned.rmse_met,
                 max_error_met: pruned.max_error_met,
                 max_points_met: pruned.max_points_met,
-                codec_max_error_exceeded: None,
+                max_error_exceeded: None,
             }));
             prepared.push(PreparedEntry::Pruned {
                 tag,
@@ -740,6 +780,8 @@ pub fn encode_tagged_with_sizing(
                 block_sizes,
                 tol: (tolerance_exponent(tol), tolerance_step(tol)),
                 requested_max_error: prune_opts.max_error,
+                pruned_max_error_met: pruned.max_error_met,
+                refit: prune_opts.refit,
             });
         } else {
             let tol = check_absolute_tolerance(item.absolute_tolerance)?;
@@ -866,6 +908,8 @@ pub fn encode_tagged_with_sizing(
             values,
             block_sizes,
             requested_max_error,
+            pruned_max_error_met,
+            refit,
             ..
         } = entry
         else {
@@ -875,7 +919,7 @@ pub fn encode_tagged_with_sizing(
             continue;
         };
         let sizes_usize: Vec<usize> = block_sizes.iter().map(|&s| s as usize).collect();
-        let exceeded = measure_codec_max_error_overshoot(
+        let exceeded = measure_max_error_exceeded(
             orig_times,
             orig_values,
             kept_indices,
@@ -885,7 +929,8 @@ pub fn encode_tagged_with_sizing(
             params.max_quantize_bits,
             has_target_bits,
             *requested_max_error,
-            diag.max_error_met,
+            *pruned_max_error_met,
+            *refit,
             || {
                 if decoded_cache.is_none() {
                     let dec = codec_decode_group(&enc.group.payload)?;
@@ -909,7 +954,8 @@ pub fn encode_tagged_with_sizing(
                 Ok(dec.values[s0..s1].to_vec())
             },
         )?;
-        diag.codec_max_error_exceeded = exceeded;
+        diag.max_error_exceeded = exceeded;
+        diag.max_error_met = requested_max_error.is_none() || exceeded.is_none();
     }
 
     Ok(EncodedPrunedTagged {

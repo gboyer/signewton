@@ -8,6 +8,7 @@ import datetime
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Literal, overload
 
 import numpy as np
@@ -52,6 +53,10 @@ DEFAULT_CODEC_TOLERANCE_RATIO: float = 0.35
 
 DEFAULT_MAX_ERROR_CODEC_FRACTION: float = 0.10
 """Default fraction of ``max_error`` reserved for codec quantization (90/10 split)."""
+
+MAX_AUTO_CODEC_FRACTION: float = 0.50
+"""Cap on the fraction of ``max_error`` automatically shifted to the codec (50/50 split)
+when the global codec precision floor exceeds ``max_error_codec_fraction * E``."""
 
 
 def _check_optional_error_per_point(error_per_point: float | None) -> float | None:
@@ -119,32 +124,50 @@ def _emit_prune_warnings(
     mp: int | None,
     me: float | None,
     pruned_max_error: float = 0.0,
-    codec_max_error_exceeded: float | None = None,
+    max_error_exceeded: float | None = None,
+    *,
+    tag: str | None = None,
+    refit: bool = False,
 ) -> None:
+    prefix = f"prune [{tag!r}]" if tag is not None else "prune"
     if not max_points_met:
         why = [f"{gaps} for gaps (non-finite values)"] if gaps else []
         why += [f"{intervals} for include_regular_intervals"] if intervals else []
         warnings.warn(
-            f"prune: {n_kept} points kept, over max_points={mp}: the required points "
-            f"alone are {min_points} ({', '.join(why)})",
+            f"{prefix}: {n_kept} points kept, over max_points={mp}: the required "
+            f"points alone are {min_points} ({', '.join(why)})",
             stacklevel=3,
         )
     if me is not None and span > 0.0 and n_live >= NOISE_MIN_POINTS and me < noise_val:
         warnings.warn(
-            f"prune: max_error={me:g} is below the noise (σ ≈ {noise_val:.3g}): the "
-            "max_error pass keeps about half the points or more",
+            f"{prefix}: max_error={me:g} is below the noise (σ ≈ {noise_val:.3g}): "
+            "the max_error pass keeps about half the points or more",
             stacklevel=3,
         )
-    if me is not None and codec_max_error_exceeded is not None:
-        warnings.warn(
-            f"prune: codec quantization pushed end-to-end max_error to "
-            f"{codec_max_error_exceeded:.6g} (pruned={pruned_max_error:.6g}), "
-            f"exceeding max_error={me:g} "
-            "(codec precision floor is block_range / "
-            "bits_divisor(max_quantize_bits)); "
-            "use smaller blocks or a looser max_error",
-            stacklevel=3,
-        )
+    if me is not None and max_error_exceeded is not None:
+        if pruned_max_error > me * (1.0 + 1e-12):
+            warnings.warn(
+                f"{prefix}: max_error={me:g} not met (end-to-end "
+                f"max_error={max_error_exceeded:.6g}, pruned={pruned_max_error:.6g})",
+                stacklevel=3,
+            )
+        elif refit:
+            warnings.warn(
+                f"{prefix}: refit/codec quantization pushed end-to-end max_error to "
+                f"{max_error_exceeded:.6g} (pruned={pruned_max_error:.6g}), "
+                f"exceeding max_error={me:g}",
+                stacklevel=3,
+            )
+        else:
+            warnings.warn(
+                f"{prefix}: codec quantization pushed end-to-end max_error to "
+                f"{max_error_exceeded:.6g} (pruned={pruned_max_error:.6g}), "
+                f"exceeding max_error={me:g} "
+                "(codec precision floor is block_range / "
+                "bits_divisor(max_quantize_bits)); "
+                "use smaller blocks or a looser max_error",
+                stacklevel=3,
+            )
 
 
 def _noise_floor_multiplier(noise_floor: float) -> float:
@@ -231,6 +254,61 @@ class Pruned:
             absolute_tolerance=tol,
             noise_floor_sigma=0.0,
         )
+
+
+@dataclass(frozen=True)
+class PruneDiagnostics:
+    """Per-series diagnostics from pruning inside ``encode_group`` or ``encode_tagged``.
+
+    Attributes:
+        kept_count: Number of pruned samples kept for encoding.
+        rmse: Time-weighted RMS error left by pruning (physical units).
+        max_error: Largest deviation left by pruning (physical units).
+        noise: Estimated white-noise standard deviation of the series.
+        rmse_met: Whether the pruner's RMSE selection fit within ``max_points``.
+        max_error_met: Whether the compressed output's end-to-end max interpolation
+            error met ``max_error`` (``True`` when unset or exceeded is ``None``).
+        max_points_met: Whether ``kept_count <= max_points`` (or ``True`` when unset).
+        max_error_exceeded: Measured end-to-end max interpolation error whenever it
+            exceeded ``max_error`` (whether due to ``max_points`` relaxation,
+            ``refit``, or codec quantization), or ``None`` when within budget or unset.
+    """
+
+    kept_count: int
+    rmse: float
+    max_error: float
+    noise: float
+    rmse_met: bool
+    max_error_met: bool
+    max_points_met: bool
+    max_error_exceeded: float | None = None
+
+
+@dataclass(frozen=True)
+class EncodedPrunedGroup:
+    """Result of :func:`signewton.prune.encode_group`.
+
+    Attributes:
+        group: The compressed block group (``.payload``, block stats, optional tag).
+        diagnostics: Pruning and end-to-end error compliance diagnostics.
+    """
+
+    group: EncodedGroup
+    diagnostics: PruneDiagnostics
+
+
+@dataclass(frozen=True)
+class EncodedPrunedTagged:
+    """Result of :func:`signewton.prune.encode_tagged`.
+
+    Attributes:
+        group: The multi-series compressed block group.
+        diagnostics: Mapping from tag name to :class:`PruneDiagnostics` for pruned
+            series (pass-through ``SeriesInput`` tags are omitted).
+    """
+
+    group: EncodedGroup
+    diagnostics: Mapping[str, PruneDiagnostics]
 
 
 @dataclass(frozen=True)
@@ -1054,16 +1132,18 @@ def encode_group(
     include_regular_intervals: IntervalLike | None = None,
     codec_tolerance_ratio: float = DEFAULT_CODEC_TOLERANCE_RATIO,
     max_error_codec_fraction: float = DEFAULT_MAX_ERROR_CODEC_FRACTION,
-) -> EncodedGroup:
+) -> EncodedPrunedGroup:
     """Prunes ``(times, values)`` and encodes the kept points into one compressed block
     group in a single GIL-detached Rust call.
 
     Sets ``noise_floor_sigma=0.0`` on the codec (requiring ``params.time_error == 0.0``)
     and uses ``0.35 * pruned.rmse`` as ``absolute_tolerance`` (0 when ``rmse == 0`` or
     ``include_regular_intervals`` is set), and splits ``max_error=E`` 90/10 between
-    pruner and codec when no regular intervals are requested. Warns if the codec's
-    precision floor (``block_range / bits_divisor(max_quantize_bits)``) pushes
-    end-to-end max error past ``max_error``.
+    pruner and codec (shifting up to 50/50 automatically when the global codec precision
+    floor ``range / bits_divisor(max_quantize_bits)`` exceeds ``0.1 * E``). Sets
+    ``diagnostics.max_error_met`` / ``diagnostics.max_error_exceeded`` and emits a
+    ``UserWarning`` if end-to-end max error exceeds ``max_error`` (due to relaxation,
+    ``refit``, or the codec precision floor).
     """
     if not isinstance(refit, (bool, np.bool_)):
         raise TypeError("refit must be a bool")
@@ -1109,21 +1189,22 @@ def encode_group(
     min_bits, max_bits, orders_mask, _, target_bits, grids = _group.kernel_args(params)
 
     (
-        payload,
-        block_min,
-        block_max,
-        block_mean,
-        starts,
-        noise_val,
-        n_kept,
-        n_live,
-        min_points,
-        gaps,
-        intervals,
-        span,
-        max_points_met,
-        pruned_max_error,
-        codec_overshoot,
+        (payload, block_min, block_max, block_mean, starts),
+        (
+            noise_val,
+            n_kept,
+            n_live,
+            min_points,
+            gaps,
+            intervals,
+            span,
+            pruned_rmse,
+            pruned_max_error,
+            rmse_met,
+            e2e_max_error_met,
+            max_points_met,
+            max_error_exceeded,
+        ),
     ) = _rust.prune_encode_group(
         np.ascontiguousarray(ticks, np.int64),
         x,
@@ -1161,15 +1242,31 @@ def encode_group(
         mp,
         me,
         pruned_max_error,
-        codec_overshoot,
+        max_error_exceeded,
+        tag=tag,
+        refit=bool(refit),
     )
     start_times = None if starts is None else starts.view(_group.time_dtype(unit_code))
     if tag is None:
-        return EncodedGroup(payload, block_min, block_max, block_mean, start_times)
-    counts = np.array([block_min.shape[0]], np.int64)
-    return EncodedGroup(
-        payload, block_min, block_max, block_mean, start_times, (tag,), counts
+        encoded = EncodedGroup(payload, block_min, block_max, block_mean, start_times)
+    else:
+        counts = np.array([block_min.shape[0]], np.int64)
+        encoded = EncodedGroup(
+            payload, block_min, block_max, block_mean, start_times, (tag,), counts
+        )
+    diagnostics = PruneDiagnostics(
+        kept_count=int(n_kept),
+        rmse=float(pruned_rmse),
+        max_error=float(pruned_max_error),
+        noise=float(noise_val),
+        rmse_met=bool(rmse_met),
+        max_error_met=bool(e2e_max_error_met),
+        max_points_met=bool(max_points_met),
+        max_error_exceeded=(
+            None if max_error_exceeded is None else float(max_error_exceeded)
+        ),
     )
+    return EncodedPrunedGroup(group=encoded, diagnostics=diagnostics)
 
 
 def encode_tagged(
@@ -1180,14 +1277,15 @@ def encode_tagged(
     time_unit: TimeUnit | None = None,
     effort: int = DEFAULT_EFFORT,
     order: Literal["shape", "tag", "input"] = "shape",
-) -> EncodedGroup:
+) -> EncodedPrunedTagged:
     """Prunes (where ``PruneSeriesInput`` is given) and encodes multiple tagged series
     into one block group in a single GIL-detached Rust call.
 
     Accepts both ``PruneSeriesInput`` (pruned with ``noise_floor_sigma=0.0`` and 90/10
-    ``max_error`` splitting; requires ``params.time_error == 0.0`` when any series is
-    pruned) and pass-through ``SeriesInput``. Warns if the codec's precision floor
-    pushes any pruned series' end-to-end max error past its ``max_error``.
+    ``max_error`` splitting, automatically shifted up to 50/50 for the codec precision
+    floor; requires ``params.time_error == 0.0`` when any series is pruned) and
+    pass-through ``SeriesInput``. Populates ``diagnostics[tag]`` for each pruned
+    series and warns (naming the tag) if end-to-end max error exceeds ``max_error``.
     """
     if not isinstance(block_sizing, TimeBlockSizing):
         _args.fixed_sizes(0, block_sizing)
@@ -1328,6 +1426,7 @@ def encode_tagged(
         np.array(fracs, np.float64),
     )
 
+    diag_map: dict[str, PruneDiagnostics] = {}
     for idx, diag in enumerate(diags):
         if diag is not None:
             (
@@ -1338,9 +1437,12 @@ def encode_tagged(
                 gaps,
                 intervals,
                 span,
-                max_points_met,
+                pruned_rmse,
                 pruned_max_error,
-                codec_overshoot,
+                rmse_met,
+                e2e_max_error_met,
+                max_points_met,
+                max_error_exceeded,
             ) = diag
             _emit_prune_warnings(
                 n_kept,
@@ -1354,14 +1456,28 @@ def encode_tagged(
                 mps[idx],
                 mes[idx],
                 pruned_max_error,
-                codec_overshoot,
+                max_error_exceeded,
+                tag=tags[idx],
+                refit=refits[idx],
+            )
+            diag_map[tags[idx]] = PruneDiagnostics(
+                kept_count=int(n_kept),
+                rmse=float(pruned_rmse),
+                max_error=float(pruned_max_error),
+                noise=float(noise_val),
+                rmse_met=bool(rmse_met),
+                max_error_met=bool(e2e_max_error_met),
+                max_points_met=bool(max_points_met),
+                max_error_exceeded=(
+                    None if max_error_exceeded is None else float(max_error_exceeded)
+                ),
             )
 
     start_times = (
         None if starts is None else starts.view(_group.time_dtype(resolved_unit))
     )
     stored_list = stored_order.tolist()
-    return EncodedGroup(
+    encoded = EncodedGroup(
         payload,
         block_min,
         block_max,
@@ -1369,4 +1485,8 @@ def encode_tagged(
         start_times,
         tuple(tags[i] for i in stored_list),
         stored_counts,
+    )
+    return EncodedPrunedTagged(
+        group=encoded,
+        diagnostics=MappingProxyType(diag_map),
     )

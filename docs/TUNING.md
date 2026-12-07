@@ -36,10 +36,12 @@ one-series tagged group whose tag survives round-trips and single-series updates
   in the same group use the group noise floor.
 - **Chaining `signewton.prune` → `signewton.codec`:** pass `p.to_series_input()` (which sets
   `absolute_tolerance = 0.35 * p.rmse` and `noise_floor_sigma = 0.0`) into `encode_tagged`, or use
-  `signewton.prune.encode_group` / `signewton.prune.encode_tagged` (`PruneSeriesInput`) for
-  automatic 90/10 `max_error` budget splitting when hard error bounds apply (note that non-grid
-  floats remain subject to the codec's precision floor `block_range / bits_divisor(max_quantize_bits)`,
-  and the pipeline warns if codec rounding pushes past `max_error`).
+  `signewton.prune.encode_group` / `signewton.prune.encode_tagged` (`PruneSeriesInput`), which
+  return `EncodedPrunedGroup` / `EncodedPrunedTagged` (`.group` + `.diagnostics`) and use a 90/10
+  `max_error` budget split automatically widened up to 50/50 when the codec precision floor
+  `range / bits_divisor(max_quantize_bits)` exceeds `0.10 * max_error` (reporting
+  `diagnostics.max_error_met = False`, `diagnostics.max_error_exceeded`, and a `UserWarning` if
+  relaxation, `refit`, or codec quantization still exceeds `max_error`).
 
 ## Effort
 

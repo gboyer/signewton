@@ -375,21 +375,28 @@ def prune_encode_group(
     codec_tolerance_ratio: float = 0.35,
     max_error_codec_fraction: float = 0.10,
 ) -> tuple[
-    bytes,
-    npt.NDArray[np.float64],
-    npt.NDArray[np.float64],
-    npt.NDArray[np.float64],
-    npt.NDArray[np.int64] | None,
-    float,
-    int,
-    int,
-    int,
-    int,
-    int,
-    float,
-    bool,
-    float,
-    float | None,
+    tuple[
+        bytes,
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.float64],
+        npt.NDArray[np.int64] | None,
+    ],
+    tuple[
+        float,
+        int,
+        int,
+        int,
+        int,
+        int,
+        float,
+        float,
+        float,
+        bool,
+        bool,
+        bool,
+        float | None,
+    ],
 ]: ...
 def prune_encode_tagged(
     tags: list[str],
@@ -434,6 +441,21 @@ def prune_encode_tagged(
     npt.NDArray[np.int64],
     npt.NDArray[np.int64],
     list[
-        tuple[float, int, int, int, int, int, float, bool, float, float | None] | None
+        tuple[
+            float,
+            int,
+            int,
+            int,
+            int,
+            int,
+            float,
+            float,
+            float,
+            bool,
+            bool,
+            bool,
+            float | None,
+        ]
+        | None
     ],
 ]: ...

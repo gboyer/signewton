@@ -16,7 +16,8 @@ use signewton_prune::noise::{
 };
 use signewton_prune::pipeline::{
     encode_group_with_sizing, encode_tagged_with_sizing, PipelineError, PipelineOptions,
-    PruneSeriesInput, DEFAULT_CODEC_TOLERANCE_RATIO, DEFAULT_MAX_ERROR_CODEC_FRACTION,
+    PruneDiagnostics, PruneSeriesInput, DEFAULT_CODEC_TOLERANCE_RATIO,
+    DEFAULT_MAX_ERROR_CODEC_FRACTION,
 };
 use signewton_prune::rank::refine_kernel;
 use signewton_prune::refit::refit_kernel;
@@ -531,24 +532,32 @@ fn prune_noise_f64(
     Ok(py.detach(|| estimate_prune_noise_f64(times, tau, y)))
 }
 
-type PruneDiagTuple = (
-    f64,
-    usize,
-    usize,
-    usize,
-    usize,
-    usize,
-    f64,
-    bool,
-    f64,
-    Option<f64>,
-);
+fn diag_to_py<'py>(py: Python<'py>, d: &PruneDiagnostics) -> PyResult<Bound<'py, PyTuple>> {
+    PyTuple::new(
+        py,
+        [
+            d.noise.into_bound_py_any(py)?,
+            d.kept_count.into_bound_py_any(py)?,
+            d.n_live.into_bound_py_any(py)?,
+            d.min_points.into_bound_py_any(py)?,
+            d.gaps.into_bound_py_any(py)?,
+            d.intervals.into_bound_py_any(py)?,
+            d.span.into_bound_py_any(py)?,
+            d.rmse.into_bound_py_any(py)?,
+            d.max_error.into_bound_py_any(py)?,
+            d.rmse_met.into_bound_py_any(py)?,
+            d.max_error_met.into_bound_py_any(py)?,
+            d.max_points_met.into_bound_py_any(py)?,
+            d.max_error_exceeded.into_bound_py_any(py)?,
+        ],
+    )
+}
 
 type PruneEncodeTaggedPy<'py> = (
     EncodedGroupPy<'py>,
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i64>>,
-    Vec<Option<PruneDiagTuple>>,
+    Vec<Option<Bound<'py, PyTuple>>>,
 );
 
 #[pyfunction]
@@ -603,7 +612,7 @@ fn prune_encode_group<'py>(
     include_regular_intervals: Option<i64>,
     codec_tolerance_ratio: f64,
     max_error_codec_fraction: f64,
-) -> PyResult<Bound<'py, PyTuple>> {
+) -> PyResult<(EncodedGroupPy<'py>, Bound<'py, PyTuple>)> {
     let ticks = ticks.as_slice()?;
     let values = values.as_slice()?;
     let durs_owned: Option<Vec<i64>> = preferred_durations
@@ -662,28 +671,8 @@ fn prune_encode_group<'py>(
         })
         .map_err(|err| pipeline_err_to_py(py, err))?;
 
-    let diag = result.diagnostics;
-    let (payload_b, b_min, b_max, b_mean, b_starts) = encoded_group_to_py(py, result.group);
-    PyTuple::new(
-        py,
-        [
-            payload_b.into_any(),
-            b_min.into_any(),
-            b_max.into_any(),
-            b_mean.into_any(),
-            b_starts.into_bound_py_any(py)?,
-            diag.noise.into_bound_py_any(py)?,
-            diag.kept_count.into_bound_py_any(py)?,
-            diag.n_live.into_bound_py_any(py)?,
-            diag.min_points.into_bound_py_any(py)?,
-            diag.gaps.into_bound_py_any(py)?,
-            diag.intervals.into_bound_py_any(py)?,
-            diag.span.into_bound_py_any(py)?,
-            diag.max_points_met.into_bound_py_any(py)?,
-            diag.max_error.into_bound_py_any(py)?,
-            diag.codec_max_error_exceeded.into_bound_py_any(py)?,
-        ],
-    )
+    let diag_py = diag_to_py(py, &result.diagnostics)?;
+    Ok((encoded_group_to_py(py, result.group), diag_py))
 }
 
 #[pyfunction]
@@ -916,26 +905,11 @@ fn prune_encode_tagged<'py>(
         .detach(|| encode_tagged_with_sizing(&inputs, unit, &sizing, &params, effort_val, order))
         .map_err(|err| pipeline_err_to_py(py, err))?;
 
-    let diags: Vec<Option<PruneDiagTuple>> = result
+    let diags: Vec<Option<Bound<'py, PyTuple>>> = result
         .diagnostics
-        .into_iter()
-        .map(|opt| {
-            opt.map(|d| {
-                (
-                    d.noise,
-                    d.kept_count,
-                    d.n_live,
-                    d.min_points,
-                    d.gaps,
-                    d.intervals,
-                    d.span,
-                    d.max_points_met,
-                    d.max_error,
-                    d.codec_max_error_exceeded,
-                )
-            })
-        })
-        .collect();
+        .iter()
+        .map(|opt| opt.as_ref().map(|d| diag_to_py(py, d)).transpose())
+        .collect::<PyResult<_>>()?;
     let stored_order: Vec<i64> = result.series_order.iter().map(|&i| i as i64).collect();
     let stored_counts: Vec<i64> = result
         .group

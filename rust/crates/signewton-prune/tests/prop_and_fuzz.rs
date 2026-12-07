@@ -7,8 +7,8 @@ use std::f64::consts::PI;
 
 use signewton_codec::{decode_group, BlockSizing, EncodeOptions, Params, TaggedOptions, TimeUnit};
 use signewton_prune::pipeline::{
-    encode_group, encode_tagged, end_to_end_max_error, max_block_codec_floor, PipelineOptions,
-    PruneDiagnostics, PruneSeriesInput,
+    encode_group, encode_tagged, max_block_codec_floor, PipelineOptions, PruneDiagnostics,
+    PruneSeriesInput,
 };
 use signewton_prune::{
     prune_axis, rank_axis, PruneOptions, RegularInterval, TimeAxis, DEFAULT_NOISE_FLOOR,
@@ -357,6 +357,45 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
     }
 }
 
+/// Independent two-pointer interpolation evaluator over decoded `(dec_times, dec_vals)` (does
+/// not share code with `pipeline::end_to_end_max_error` and handles non-finite gaps).
+fn independent_e2e_max_error(
+    orig_times: &[i64],
+    orig_vals: &[f64],
+    dec_times: &[i64],
+    dec_vals: &[f64],
+) -> f64 {
+    if dec_times.is_empty() {
+        return 0.0;
+    }
+    let mut worst = 0.0_f64;
+    let mut s = 0usize;
+    for (&ot, &ov) in orig_times.iter().zip(orig_vals.iter()) {
+        if !ov.is_finite() {
+            continue;
+        }
+        while s + 1 < dec_times.len() && dec_times[s + 1] <= ot {
+            s += 1;
+        }
+        if ot == dec_times[s] {
+            let dv = dec_vals[s];
+            if dv.is_finite() {
+                worst = worst.max((ov - dv).abs());
+            }
+        } else if ot > dec_times[s] && s + 1 < dec_times.len() {
+            let va = dec_vals[s];
+            let vb = dec_vals[s + 1];
+            if va.is_finite() && vb.is_finite() {
+                let dt = (dec_times[s + 1] - dec_times[s]) as f64;
+                let alpha = (ot - dec_times[s]) as f64 / dt;
+                let pred = va * (1.0 - alpha) + vb * alpha;
+                worst = worst.max((ov - pred).abs());
+            }
+        }
+    }
+    worst
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_pipeline_e2e_bounds(
     iter: usize,
@@ -367,46 +406,49 @@ fn check_pipeline_e2e_bounds(
     dec_vals: &[f64],
     dec_block_sizes: &[i64],
     me: Option<f64>,
+    refit: bool,
     diag: &PruneDiagnostics,
 ) {
-    let (Some(e), true) = (me, diag.max_error_met) else {
+    let Some(e) = me else {
+        assert!(diag.max_error_met, "iter {iter} ({label})");
+        assert_eq!(diag.max_error_exceeded, None);
         return;
     };
-    if !orig_vals.iter().all(|v| v.is_finite()) {
-        return;
-    }
-    let kept_idx: Vec<usize> = dec_times
-        .iter()
-        .map(|&ts| ((ts - orig_times[0]) / 5) as usize)
-        .collect();
-    let err = end_to_end_max_error(orig_times, orig_vals, &kept_idx, dec_vals);
-    let bs_usize: Vec<usize> = dec_block_sizes.iter().map(|&b| b as usize).collect();
-    let floor = max_block_codec_floor(dec_vals, &bs_usize, 16);
+    let err = independent_e2e_max_error(orig_times, orig_vals, dec_times, dec_vals);
     let scale = err.max(e).max(1.0);
-    assert!(
-        err <= e + floor * 1.01 + 1e-9 * scale + 1e-12,
-        "iter {iter} ({label}): err={err} > e={e} + floor={floor}"
-    );
     let exceeded = err > e * (1.0 + 1e-12);
     assert_eq!(
-        diag.codec_max_error_exceeded.is_some(),
-        exceeded,
-        "iter {iter} ({label}): reported={:?}, err={err}, e={e}, floor={floor}",
-        diag.codec_max_error_exceeded
+        diag.max_error_met, !exceeded,
+        "iter {iter} ({label}): max_error_met={}, err={err}, e={e}",
+        diag.max_error_met
     );
-    if let Some(rep) = diag.codec_max_error_exceeded {
+    assert_eq!(
+        diag.max_error_exceeded.is_some(),
+        exceeded,
+        "iter {iter} ({label}): reported={:?}, err={err}, e={e}",
+        diag.max_error_exceeded
+    );
+    if let Some(rep) = diag.max_error_exceeded {
         assert!(
-            (rep - err).abs() <= 1e-12 * scale,
-            "iter {iter} ({label}): rep={rep} vs err={err}"
+            (rep - err).abs() <= 1e-10 * scale + 1e-12,
+            "iter {iter} ({label}): rep={rep} vs indep err={err}"
         );
     }
-    let slack = (e - diag.max_error).max(0.0);
-    if floor <= slack * (1.0 - 1e-6) {
+
+    let bs_usize: Vec<usize> = dec_block_sizes.iter().map(|&b| b as usize).collect();
+    let floor = max_block_codec_floor(dec_vals, &bs_usize, 16);
+    if !refit && diag.max_error <= e * (1.0 + 1e-12) {
         assert!(
-            err <= e * (1.0 + 1e-9) + 1e-12,
-            "iter {iter} ({label}): floor={floor} <= slack={slack} yet err={err} > e={e}"
+            err <= e + floor * 1.01 + 1e-9 * scale + 1e-12,
+            "iter {iter} ({label}): err={err} > e={e} + floor={floor}"
         );
-        assert_eq!(diag.codec_max_error_exceeded, None);
+        let slack = (e - diag.max_error).max(0.0);
+        if floor <= slack * (1.0 - 1e-6) {
+            assert!(
+                diag.max_error_met,
+                "iter {iter} ({label}): floor={floor} <= slack={slack} yet max_error_met=false (err={err}, e={e})"
+            );
+        }
     }
 }
 
@@ -419,7 +461,9 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
         let n = rng.range_usize(1, 350);
         let t: Vec<i64> = (0..n as i64).map(|i| 1_700_000_000 + i * 5).collect();
         let vals = gen_values(&mut rng, n);
-        let me = rng.bool(1, 2).then(|| rng.uniform() * 2.0);
+        let me = rng.bool(2, 3).then(|| rng.uniform() * 2.0);
+        let refit = rng.bool(1, 4);
+        let mp = (rng.bool(1, 3) && n >= 4).then(|| rng.range_usize(4, n.clamp(5, 40)));
         let enc = encode_group(
             &t,
             &vals,
@@ -431,6 +475,8 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
             },
             &PruneOptions {
                 max_error: me,
+                max_points: mp,
+                refit,
                 ..Default::default()
             },
             &PipelineOptions::default(),
@@ -449,6 +495,7 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
             &dec.values,
             &dec.block_sizes,
             me,
+            refit,
             &enc.diagnostics,
         );
 
@@ -462,6 +509,8 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
                     "PRUNED",
                     PruneSeriesInput::new_pruned(&vals, &t).with_prune(Some(PruneOptions {
                         max_error: me,
+                        max_points: mp,
+                        refit,
                         ..Default::default()
                     })),
                 ),
@@ -488,6 +537,7 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
             pruned_view.values,
             pruned_view.block_sizes,
             me,
+            refit,
             enc_tag.diagnostics[0].as_ref().unwrap(),
         );
         let raw_view = views.iter().find(|v| v.tag == "RAW").unwrap();
