@@ -91,8 +91,7 @@ its other values can stray past them, as they already can past the block's own r
 interval's minimum and maximum would no longer read back exactly. That is stricter than `refit` is
 about the block, on purpose: exact read-back is what the intervals are for.
 
-**The noise floor** (`noise_floor: bool | float = True`, default multiplier `DEFAULT_NOISE_FLOOR = 1.05`;
-`False` or `0.0` disables it). Lines through noisy samples leave about the
+**The noise floor** (`noise_floor: float = DEFAULT_NOISE_FLOOR`, default `1.05`; `0` disables it). Lines through noisy samples leave about the
 noise's σ against them however many points are kept, until nearly all are, so the rmse pass on a
 quiet, noisy block keeps buying points that trace the noise: the block's scale is close to σ, and
 the noise looks like signal relative to it. With the floor it stops on √(e² - (m·σ)²) instead of e
@@ -122,7 +121,7 @@ also return `0`, whereas contiguous gaps and <= 10% random NaNs preserve the est
 irregular/gapped timestamps, plain white noise keeps the floor, while strongly curved or spiky
 signals and high-frequency tones are rejected by the lag-1/lag-2 and long-lag whiteness gates. An
 archive or Poisson/event arrivals get none (`noise` 0). For an archive on a regular grid
-(resampled), pass `noise_floor=False`.
+(resampled), pass `noise_floor=0`.
 
 On the report's corpus (1 h blocks, 1 s scans), at `error_per_point=0.0075` the noise-dominated
 signals keep a fraction of the points (white noise 70 → 9 per hour, motor current 39 → 11, the quiet tank level 57 → 10, vibration

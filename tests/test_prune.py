@@ -171,17 +171,14 @@ def test_error_per_point():
     raw = r.relative_rmse()
     sigma = r.noise / r._span
     assert sigma > 0  # a random walk's unit steps read as a little noise
-    for floor, mult in (
-        (True, signewton.prune.DEFAULT_NOISE_FLOOR),
-        (False, 0.0),
-        (0.0, 0.0),
-        (0.5, 0.5),
-        (1.0, 1.0),
-        (1.2, 1.2),
-        (np.bool_(True), signewton.prune.DEFAULT_NOISE_FLOOR),
-        (np.bool_(False), 0.0),
+    for floor in (
+        signewton.prune.DEFAULT_NOISE_FLOOR,
+        0.0,
+        0.5,
+        1.0,
+        1.2,
     ):
-        e = np.sqrt(np.maximum(raw**2 - (mult * sigma) ** 2, 0.0))
+        e = np.sqrt(np.maximum(raw**2 - (floor * sigma) ** 2, 0.0))
         for theta in (1e-4, 1e-3, 1e-2):
             k = r.count(error_per_point=theta, noise_floor=floor)
             ok = [
@@ -199,7 +196,7 @@ def test_error_per_point():
     assert r.count(error_per_point=1e-3) > r.count(error_per_point=1e-2)
     # Monotonicity in error_per_point across a dense grid (both with and without floor)
     thetas = np.geomspace(1e-6, 1e-1, 40)
-    for floor in (True, False, 0.5, 1.2):
+    for floor in (signewton.prune.DEFAULT_NOISE_FLOOR, 0.0, 0.5, 1.2):
         ks = [r.count(error_per_point=float(th), noise_floor=floor) for th in thetas]
         assert all(a >= b for a, b in itertools.pairwise(ks))
     assert (
@@ -214,6 +211,12 @@ def test_error_per_point():
             r.count(noise_floor=bad_floor)
         with pytest.raises(ValueError, match="noise_floor"):
             signewton.prune.prune(t, x, noise_floor=bad_floor)
+    bad_bools: tuple[object, ...] = (True, False, np.bool_(True), np.bool_(False))
+    for bad_bool in bad_bools:
+        with pytest.raises(TypeError, match="noise_floor"):
+            r.count(noise_floor=bad_bool)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError, match="noise_floor"):
+            signewton.prune.prune(t, x, noise_floor=bad_bool)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     # the ends of the range: the best max_points, and the max_error pass alone
     best = signewton.prune.prune(t, x, error_per_point=0, max_points=30)
     assert np.array_equal(index(t, best), r.refine(r.top(30))) and not best.rmse_met
@@ -478,7 +481,7 @@ def test_no_noise_floor_without_a_cadence():
     assert rank(poisson, noisy).noise == 0.0
     assert np.array_equal(
         signewton.prune.prune(poisson, noisy).times,
-        signewton.prune.prune(poisson, noisy, noise_floor=False).times,
+        signewton.prune.prune(poisson, noisy, noise_floor=0.0).times,
     )
     # Moderate jitter (±20% uniform) keeps cadence; heavy jitter (±80% uniform) gets no floor
     mod_jitter = np.cumsum(rng.uniform(0.8, 1.2, 3600))
@@ -494,7 +497,7 @@ def test_noise_floor():
     theta = 0.003  # a coarse rate (scale-normalized) where without the floor, the pass traces noise
     on, off = (
         signewton.prune.prune(t, quiet, theta),
-        signewton.prune.prune(t, quiet, theta, noise_floor=False),
+        signewton.prune.prune(t, quiet, theta, noise_floor=0.0),
     )
     assert on.noise == pytest.approx(2.0, rel=0.05) and off.noise == on.noise
     assert len(on) * 4 < len(off)  # a tenth or so: it doesn't trace the noise
@@ -506,18 +509,18 @@ def test_noise_floor():
     )  # against the signal under the noise, fewer points are closer on average
     for seed in range(10):
         q = 50 + np.random.default_rng(seed).normal(0, 2, 3600)
-        for j, floor in enumerate((True, False)):
+        for j, floor in enumerate((signewton.prune.DEFAULT_NOISE_FLOOR, 0.0)):
             p = signewton.prune.prune(t, q, theta, noise_floor=floor)
             under[j] += np.sqrt(np.mean((np.interp(t, p.times, p.values) - 50) ** 2))
     assert under[0] < 0.9 * under[1]
     assert (
         len(signewton.prune.prune(t, quiet)) < 40
-        and len(signewton.prune.prune(t, quiet, noise_floor=False)) > 2000
+        and len(signewton.prune.prune(t, quiet, noise_floor=0.0)) > 2000
     )
     sine = np.sin(2 * np.pi * t / 1200)  # smooth: no noise, no change
     assert np.array_equal(
         signewton.prune.prune(t, sine).times,
-        signewton.prune.prune(t, sine, noise_floor=False).times,
+        signewton.prune.prune(t, sine, noise_floor=0.0).times,
     )
     # narrow spikes on the noise: cheap in the rmse, kept by a max_error of a few σ
     truth = 50 + sum(
@@ -1010,8 +1013,8 @@ def test_noise_regularity_dispatch_float_int_datetime_uint64():
 
 
 def test_noise_floor_multiplier_and_lossless_rewind():
-    """noise_floor accepts bool or finite non-negative float (True=1.05, False=0.0), and count()
-    performs a strictly lossless same-error rewind across non-monotone dips without adding tolerance."""
+    """noise_floor accepts a finite non-negative float (default 1.05; 0.0 disables), and count()
+    performs a strictly lossless argmin rewind across non-monotone dips."""
     from signewton.prune._api import Ranking
 
     assert signewton.prune.DEFAULT_NOISE_FLOOR == 1.05
@@ -1045,8 +1048,8 @@ def test_noise_floor_multiplier_and_lossless_rewind():
         _offset=0.0,
         _work_scale=1.0,
     )
-    # noise_floor=True equals noise_floor=1.05: floor = 1.05 > 1.03 at k = 10 -> stops immediately at k = 10!
-    assert r.count(error_per_point=0.002, noise_floor=True) == 10
+    # default noise_floor equals 1.05: floor = 1.05 > 1.03 at k = 10 -> stops immediately at k = 10!
+    assert r.count(error_per_point=0.002) == 10
     assert r.count(error_per_point=0.002, noise_floor=1.05) == 10
     # noise_floor=1.0: at k = 10..60, sqrt(1.03^2 - 1) ≈ 0.2468; at theta = 0.0045:
     # 0.0045 * (60 - 4 + 1) = 0.2565 > 0.2468, while at k = 59: sqrt(1.045^2 - 1) ≈ 0.3033 > 0.0045 * 56 = 0.252.
@@ -1055,10 +1058,6 @@ def test_noise_floor_multiplier_and_lossless_rewind():
     # At theta = 0.002 with noise_floor=1.0, first crossing is k0 = 61 (e_raw = 0.99); no earlier k has e_raw <= 0.99,
     # so strict lossless rewind does NOT rewind past k = 61 (unlike a tolerance-based rewind).
     assert r.count(error_per_point=0.002, noise_floor=1.0) == 61
-    # noise_floor=False equals noise_floor=0.0
-    assert r.count(error_per_point=0.002, noise_floor=False) == r.count(
-        error_per_point=0.002, noise_floor=0.0
-    )
     # Larger multiplier stops earlier or equal
     assert (
         r.count(error_per_point=0.002, noise_floor=1.2)

@@ -92,7 +92,7 @@ RULES = {
                         "minimise e + λk: the least mean RMSE for the total"),
     "amortized": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h), "θ", 1e-9, 5.0,
                   "first k with √(e² − (1.05σ)²) / (points added) < θ / hours, σ the block's noise (the default)"),
-    "amortized, no floor": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h, False), "θ", 1e-9, 5.0,
+    "amortized, no floor": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h, 0.0), "θ", 1e-9, 5.0,
                             "first k with e / (points added) < θ / hours"),
     "tolerance+noise": (lambda r, eps, h, b=BUDGET: R.rmse_noisy(r, eps), "ε", 1e-6, 5.0,
                         "tolerance, ε raised to the noise σ"),
@@ -390,8 +390,8 @@ def noise_study():
         for day in range(DAYS):
             for t, x in blocks(name, day, 1):
                 r = rank(t, x)
-                for key, theta, floor in (("on", 0.0075, True), ("off", 0.0075, False), ("don", None, True),
-                                          ("doff", None, False)):
+                for key, theta, floor in (("on", 0.0075, signewton.prune.DEFAULT_NOISE_FLOOR), ("off", 0.0075, 0.0),
+                                          ("don", None, signewton.prune.DEFAULT_NOISE_FLOOR), ("doff", None, 0.0)):
                     keep = r.refine(r.top(r.count(theta, noise_floor=floor)), PASSES)
                     d[key].append(len(keep))
                     d["e_" + key].append(r.relative_error(keep))
@@ -407,9 +407,9 @@ def noise_study():
                 tsf, taf = (ts - ts[0]) / 1e9, (ta - ts[0]) / 1e9
                 d["n"].append(len(xa))
                 d["e_in"].append(np.sqrt(np.mean((np.interp(tsf, taf, xa) - xs) ** 2)) / span)
-                for floor, kk, ee in ((True, "k", "e"), (False, "k_off", "e_off")):
+                for floor, kk, ee in ((signewton.prune.DEFAULT_NOISE_FLOOR, "k", "e"), (0.0, "k_off", "e_off")):
                     p = signewton.prune.prune(taf, xa, noise_floor=floor)
-                    if floor:
+                    if floor > 0:
                         d["sigma"].append(p.noise)
                     d[kk].append(len(p))
                     d[ee].append(np.sqrt(np.mean((np.interp(tsf, p.times, p.values) - xs) ** 2)) / span)
@@ -417,20 +417,20 @@ def noise_study():
     zero = {True: [], False: []}  # white noise (σ 1): the kept lines' RMSE against the zero under it
     for day in range(DAYS):
         for t, x in blocks("white-noise", day, 1):
-            for floor in zero:
-                p = signewton.prune.prune(t, x, noise_floor=floor)
-                zero[floor].append(float(np.sqrt(np.mean(np.interp(t, p.times, p.values) ** 2))))
+            for floor_on, floor_val in ((True, signewton.prune.DEFAULT_NOISE_FLOOR), (False, 0.0)):
+                p = signewton.prune.prune(t, x, noise_floor=floor_val)
+                zero[floor_on].append(float(np.sqrt(np.mean(np.interp(t, p.times, p.values) ** 2))))
     per["white-noise"]["zero"] = zero
     sweep_k = {}
     for name in names:
         rs = [rank(t, x) for t, x in blocks(name, 0, 1)]
-        for floor in (True, False):
-            sweep_k[name, floor] = [np.mean([r.count(th, floor) for r in rs]) for th in NOISE_THETAS]
+        for floor_on, floor_val in ((True, signewton.prune.DEFAULT_NOISE_FLOOR), (False, 0.0)):
+            sweep_k[name, floor_on] = [np.mean([r.count(th, floor_val) for r in rs]) for th in NOISE_THETAS]
     settings = {
-        "θ = 0.0075, no floor": dict(error_per_point=0.0075, noise_floor=False),
+        "θ = 0.0075, no floor": dict(error_per_point=0.0075, noise_floor=0.0),
         "θ = 0.0075": dict(error_per_point=0.0075),
         "default (θ = 1.4e-5 at 1 h)": {},
-        "default, no floor": dict(noise_floor=False),
+        "default, no floor": dict(noise_floor=0.0),
         f"θ = 0.0075, max_error = {GUARD['pyrometer']:g}": dict(error_per_point=0.0075, max_error=GUARD["pyrometer"]),
     }
     return per, sweep_k, pyrometer_study(settings)
@@ -702,7 +702,7 @@ def plot_pyrometer():
     counts = np.bincount((centers // 3600).astype(int), minlength=24)
     quiet, busy = int(np.argmin(counts)), int(np.argmax(counts))
     t = np.arange(3600.0)
-    settings = (("θ = 0.0075, no floor", dict(error_per_point=0.0075, noise_floor=False)),
+    settings = (("θ = 0.0075, no floor", dict(error_per_point=0.0075, noise_floor=0.0)),
                 ("θ = 0.0075, noise floor", dict(error_per_point=0.0075)),
                 ("the default (θ = 1.4e-5 at 1 h), noise floor", {}))
     fig, axes = plt.subplots(3, 2, figsize=(12, 6.5), layout="constrained", sharex="col")
@@ -740,7 +740,7 @@ def noise_section(noise):
     body = ("<p>Straight lines through noisy samples always leave roughly σ of residual error until nearly every point "
             "is kept. On a quiet, noisy block whose scale is only a few σ, that noise looks like real signal relative "
             "to the block's scale, so the RMSE pass keeps spending points just to trace it. With the noise floor enabled "
-            "(<code>noise_floor: bool | float = True</code>, default <code>1.05</code>), the stopping criterion uses "
+            "(<code>noise_floor: float = 1.05</code>; <code>0</code> disables it), the stopping criterion uses "
             "√(e² − (1.05σ)²) instead of e—an estimate of the error against the true signal beneath the noise, with a "
             "5% cushion so noisy blocks stop reliably even when the empirical σ estimate sits slightly below the curve, "
             "followed by a strictly lossless same-error rewind across any non-monotone dip. σ is estimated by "
@@ -766,7 +766,7 @@ def noise_section(noise):
              "prune points/h and RMSE over range against the 1 s scans (with and without <code>noise_floor</code>) "
              "alongside the archive's own RMSE. Tank level and valve are omitted because they only archive 2–5 points "
              "per hour.</p>"
-             + table(["tag", "archived/h", "blocks with a floor", "default", "noise_floor=False", "the archive"], rows))
+             + table(["tag", "archived/h", "blocks with a floor", "default", "noise_floor=0", "the archive"], rows))
     zero = per["white-noise"]["zero"]
     body += (f"<p>Measuring against the underlying noise-free signal instead: on pure white noise (σ = 1 across "
              f"{len(zero[True])} hours), the reconstructed lines average {np.mean(zero[True]):.2f}σ RMSE from zero "
@@ -1301,10 +1301,10 @@ def build_public_prune_curves():
     from matplotlib.lines import Line2D
     handles = [
         Line2D([], [], color=C_PRIMARY, lw=1.7, label="error curve (RMSE / scale)"),
-        Line2D([], [], color=C_TERTIARY, lw=1.35, ls="--", label="default θ (noise_floor=True)"),
-        Line2D([], [], color=C_TERTIARY, lw=0.9, ls=":", alpha=0.6, label="default θ (noise_floor=False)"),
-        Line2D([], [], color=C_SECONDARY, lw=1.35, ls="-.", label="coarse θ = 0.005 (noise_floor=True)"),
-        Line2D([], [], color=C_SECONDARY, lw=0.9, ls=":", alpha=0.6, label="coarse θ = 0.005 (noise_floor=False)"),
+        Line2D([], [], color=C_TERTIARY, lw=1.35, ls="--", label="default θ (noise_floor=1.05)"),
+        Line2D([], [], color=C_TERTIARY, lw=0.9, ls=":", alpha=0.6, label="default θ (noise_floor=0)"),
+        Line2D([], [], color=C_SECONDARY, lw=1.35, ls="-.", label="coarse θ = 0.005 (noise_floor=1.05)"),
+        Line2D([], [], color=C_SECONDARY, lw=0.9, ls=":", alpha=0.6, label="coarse θ = 0.005 (noise_floor=0)"),
         Line2D([], [], marker="o", ls="", color=C_PRIMARY, markeredgecolor="k", ms=6, label="default stop (refined)"),
     ]
     fig.legend(handles=handles, loc="outside upper right", ncols=3, frameon=False, fontsize=8.2)
@@ -1364,8 +1364,8 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
             "<p>Vertical axis is reconstruction RMSE relative to each block's scale (1%-trimmed time-weighted MAD from the "
             "median; log — down is less error); horizontal axis is percentage of points kept (log — left is smaller). "
             "Each panel plots both stopping boundaries for default θ and coarse θ = 0.005: the faint dotted diagonal "
-            "<code>θ·(k − k<sub>min</sub> + 1)</code> for <code>noise_floor=False</code>, and the curved boundary "
-            "<code>√((1.05·σ<sub>rel</sub>)² + (θ·(k − k<sub>min</sub> + 1))²)</code> for <code>noise_floor=True</code> "
+            "<code>θ·(k − k<sub>min</sub> + 1)</code> for <code>noise_floor=0</code>, and the curved boundary "
+            "<code>√((1.05·σ<sub>rel</sub>)² + (θ·(k − k<sub>min</sub> + 1))²)</code> for <code>noise_floor=1.05</code> "
             "(which asymptotes to <code>1.05·σ / scale</code> on noisy signals like SKAB, "
             "Noisy Sine, Pyrometer, and ECG, and coincides with the diagonal on low-noise or irregular-clock signals "
             "like UCI Hydraulic, IRIS Seismic, and Smartphone IMU). The circle marks where default <code>prune()</code> "
@@ -1689,7 +1689,7 @@ would retain nearly every scan (2,941/h on white noise, 2,705/h on motor current
 <code>signewton.prune</code> avoids this by delegating to <code>signewton.codec</code>'s shared Rust white-noise estimator
 (12th-order differences with whiteness gating and lower-subband fallback on regular cadences, or 2nd divided
 differences on irregular cadences), then judging remaining error above that floor using √(e² − (1.05σ)²) (configurable via
-<code>noise_floor: bool | float</code>, with a strictly lossless same-error rewind across any non-monotone dip). With the
+<code>noise_floor: float = 1.05</code>, with a strictly lossless argmin rewind across any non-monotone dip). With the
 floor on, noise-dominated blocks drop from thousands of points/h to roughly 20–40 points/h (white noise, motor
 current, quiet level, vibration) while mixed signal+noise streams keep what their underlying structure needs and
 smooth signals keep refining normally.</p>
@@ -1734,7 +1734,7 @@ continues to hold on only 41% of blocks, so refitting stays opt-in.</p>
 <h3>API summary</h3>
 <p><code>prune(t, x)</code> returns the kept timestamps and values, the resulting RMSE and max error, and status flags
 (<code>rmse_met</code>, <code>max_error_met</code>, <code>max_points_met</code>). By default it runs the RMSE pass with
-<code>noise_floor=True</code> and <code>error_per_point</code> (θ) set to 0.5% of block scale (1%-trimmed time-weighted
+<code>noise_floor=1.05</code> and <code>error_per_point</code> (θ) set to 0.5% of block scale (1%-trimmed time-weighted
 MAD from the median) at a tenth of the input length—keeping ~4% of scans on average and ~1–2% on the median block. Layer
 <code>max_points</code> for a hard ceiling and <code>max_error</code> for an absolute worst-case bound; set θ = 0 with
 <code>max_points</code> to keep the best fixed count, or θ = ∞ with <code>max_error</code> to run only the worst-case

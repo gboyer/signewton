@@ -7192,49 +7192,49 @@ L 866.802885 372.899096
   </g>
   <g id="legend_1">
    <g id="line2d_661">
-    <path d="M 355.53725 10.804781 
-L 363.73725 10.804781 
-L 371.93725 10.804781 
+    <path d="M 369.221 10.804781 
+L 377.421 10.804781 
+L 385.621 10.804781 
 " style="fill: none; stroke: #4c2a85; stroke-width: 1.7; stroke-linecap: square"/>
    </g>
    <g id="text_41">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="378.49725" y="13.674781" transform="rotate(-0 378.49725 13.674781)">error curve (RMSE / scale)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="392.181" y="13.674781" transform="rotate(-0 392.181 13.674781)">error curve (RMSE / scale)</text>
    </g>
    <g id="line2d_662">
-    <path d="M 355.53725 23.169484 
-L 363.73725 23.169484 
-L 371.93725 23.169484 
+    <path d="M 369.221 23.169484 
+L 377.421 23.169484 
+L 385.621 23.169484 
 " style="fill: none; stroke-dasharray: 4.995,2.16; stroke-dashoffset: 0; stroke: #138a63; stroke-width: 1.35"/>
    </g>
    <g id="text_42">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="378.49725" y="26.039484" transform="rotate(-0 378.49725 26.039484)">default θ (noise_floor=True)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="392.181" y="26.039484" transform="rotate(-0 392.181 26.039484)">default θ (noise_floor=1.05)</text>
    </g>
    <g id="line2d_663">
-    <path d="M 509.145031 10.804781 
-L 517.345031 10.804781 
-L 525.545031 10.804781 
+    <path d="M 523.670562 10.804781 
+L 531.870563 10.804781 
+L 540.070562 10.804781 
 " style="fill: none; stroke-dasharray: 0.9,1.485; stroke-dashoffset: 0; stroke: #138a63; stroke-opacity: 0.6; stroke-width: 0.9"/>
    </g>
    <g id="text_43">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="532.105031" y="13.674781" transform="rotate(-0 532.105031 13.674781)">default θ (noise_floor=False)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="546.630562" y="13.674781" transform="rotate(-0 546.630562 13.674781)">default θ (noise_floor=0)</text>
    </g>
    <g id="line2d_664">
-    <path d="M 509.145031 23.169484 
-L 517.345031 23.169484 
-L 525.545031 23.169484 
+    <path d="M 523.670562 23.169484 
+L 531.870563 23.169484 
+L 540.070562 23.169484 
 " style="fill: none; stroke-dasharray: 8.64,2.16,1.35,2.16; stroke-dashoffset: 0; stroke: #e06c20; stroke-width: 1.35"/>
    </g>
    <g id="text_44">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="532.105031" y="26.039484" transform="rotate(-0 532.105031 26.039484)">coarse θ = 0.005 (noise_floor=True)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="546.630562" y="26.039484" transform="rotate(-0 546.630562 26.039484)">coarse θ = 0.005 (noise_floor=1.05)</text>
    </g>
    <g id="line2d_665">
-    <path d="M 696.69825 10.804781 
-L 704.89825 10.804781 
-L 713.09825 10.804781 
+    <path d="M 712.065562 10.804781 
+L 720.265562 10.804781 
+L 728.465562 10.804781 
 " style="fill: none; stroke-dasharray: 0.9,1.485; stroke-dashoffset: 0; stroke: #e06c20; stroke-opacity: 0.6; stroke-width: 0.9"/>
    </g>
    <g id="text_45">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="719.65825" y="13.674781" transform="rotate(-0 719.65825 13.674781)">coarse θ = 0.005 (noise_floor=False)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="735.025562" y="13.674781" transform="rotate(-0 735.025562 13.674781)">coarse θ = 0.005 (noise_floor=0)</text>
    </g>
    <g id="line2d_666">
     <defs>
@@ -7251,11 +7251,11 @@ z
 " style="stroke: #000000"/>
     </defs>
     <g>
-     <use xlink:href="#m6eb007b69a" x="704.89825" y="23.105422" style="fill: #4c2a85; stroke: #000000"/>
+     <use xlink:href="#m6eb007b69a" x="720.265562" y="23.105422" style="fill: #4c2a85; stroke: #000000"/>
     </g>
    </g>
    <g id="text_46">
-    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="719.65825" y="25.975422" transform="rotate(-0 719.65825 25.975422)">default stop (refined)</text>
+    <text style="font-size: 8.2px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="735.025562" y="25.975422" transform="rotate(-0 735.025562 25.975422)">default stop (refined)</text>
    </g>
   </g>
  </g>

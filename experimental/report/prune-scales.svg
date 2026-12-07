@@ -4722,10 +4722,8 @@ L 590.922423 98.718351
 L 602.93778 103.811495 
 L 606.61816 119.09093 
 L 622.53039 108.90464 
-L 627.401481 129.277219 
-L 634.112761 119.09093 
-L 639.200345 129.277219 
-L 640.607549 119.09093 
+L 627.184988 129.277219 
+L 630.432382 124.184075 
 L 667.127932 119.09093 
 L 688.344238 139.463509 
 L 692.241111 129.277219 
@@ -4768,10 +4766,8 @@ L 855.801514 42.693757
      <use xlink:href="#mfebfe6cf74" x="602.93778" y="103.811495" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#mfebfe6cf74" x="606.61816" y="119.09093" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#mfebfe6cf74" x="622.53039" y="108.90464" style="fill: #2a78d6; stroke: #2a78d6"/>
-     <use xlink:href="#mfebfe6cf74" x="627.401481" y="129.277219" style="fill: #2a78d6; stroke: #2a78d6"/>
-     <use xlink:href="#mfebfe6cf74" x="634.112761" y="119.09093" style="fill: #2a78d6; stroke: #2a78d6"/>
-     <use xlink:href="#mfebfe6cf74" x="639.200345" y="129.277219" style="fill: #2a78d6; stroke: #2a78d6"/>
-     <use xlink:href="#mfebfe6cf74" x="640.607549" y="119.09093" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#mfebfe6cf74" x="627.184988" y="129.277219" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#mfebfe6cf74" x="630.432382" y="124.184075" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#mfebfe6cf74" x="667.127932" y="119.09093" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#mfebfe6cf74" x="688.344238" y="139.463509" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#mfebfe6cf74" x="692.241111" y="129.277219" style="fill: #2a78d6; stroke: #2a78d6"/>
@@ -5147,7 +5143,7 @@ L 855.90976 160.345403
 " style="fill: none; stroke: #000000; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_26">
-    <text style="font-size: 8.6px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="466.2225" y="31.091298" transform="rotate(-0 466.2225 31.091298)">ambient-C (09:00) — kept: 44 (MAD) · 46 (range) · 120 (max|x|)</text>
+    <text style="font-size: 8.6px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="466.2225" y="31.091298" transform="rotate(-0 466.2225 31.091298)">ambient-C (09:00) — kept: 42 (MAD) · 46 (range) · 120 (max|x|)</text>
    </g>
   </g>
   <g id="axes_3">

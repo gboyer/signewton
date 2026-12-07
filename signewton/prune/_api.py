@@ -16,7 +16,6 @@ from ._noise import noise
 from ._rank import rank_kernel, refine_kernel, trim_aad_scale_kernel
 from ._refit import refit_kernel
 
-NoiseFloorLike = bool | np.bool_ | float
 IntervalLike = float | np.timedelta64 | datetime.timedelta
 
 ERROR_AT_A_TENTH = 0.005
@@ -28,18 +27,18 @@ as many points per hour in long blocks as in short ones, but fewer per hour at a
 rate. Better: choose error_per_point = (the relative RMSE you'd accept) / (at how many points)."""
 
 DEFAULT_NOISE_FLOOR = 1.05
-"""Default noise-floor multiplier when ``noise_floor=True``: reads RMSE above ``1.05 * σ`` so
-noisy blocks stop reliably on the noise floor even when the empirical σ estimate sits a few
-percent below the curve's residual RMSE."""
+"""Default noise-floor multiplier: reads RMSE above ``1.05 * σ`` so noisy blocks stop reliably on
+the noise floor even when the empirical σ estimate sits a few percent below the curve's residual
+RMSE. Pass ``noise_floor=0`` to disable."""
 
 
-def _noise_floor_multiplier(noise_floor: NoiseFloorLike) -> float:
-    """Resolve ``noise_floor`` (bool or finite non-negative multiplier) to a float."""
+def _noise_floor_multiplier(noise_floor: float) -> float:
+    """Validate ``noise_floor`` (finite non-negative float, rejecting bool)."""
     if isinstance(noise_floor, (bool, np.bool_)):
-        return DEFAULT_NOISE_FLOOR if noise_floor else 0.0
+        raise TypeError("noise_floor must be a float multiplier (0 to disable), not bool")
     m = float(noise_floor)
     if not (np.isfinite(m) and m >= 0.0):
-        raise ValueError("noise_floor must be a bool or finite non-negative number")
+        raise ValueError("noise_floor must be a finite non-negative number")
     return m
 
 
@@ -177,7 +176,7 @@ class Ranking:
     def count(
         self,
         error_per_point: float | None = None,
-        noise_floor: NoiseFloorLike = True,
+        noise_floor: float = DEFAULT_NOISE_FLOOR,
     ) -> int:
         """The first count k where the relative RMSE falls below error_per_point times the points added
         beyond the required ones: where the error left and the points spent, at that exchange rate,
@@ -186,11 +185,11 @@ class Ranking:
         (n); at inf none is worth its price: the required points alone (min_points). None:
         default_error_per_point of the input's length.
 
-        noise_floor: bool or finite non-negative multiplier (default True = ``DEFAULT_NOISE_FLOOR`` =
-        1.05; False or 0.0 disables the floor). Reads the RMSE as √(e² - (m·σ)²), σ the estimated
-        white noise (`noise`), so points that only trace the noise aren't bought. Once the stopping
-        count is found, count() rewinds to the earliest count up to it that achieves the minimum raw
-        RMSE (strictly lossless and monotone in ``error_per_point``)."""
+        noise_floor: finite non-negative multiplier (default ``DEFAULT_NOISE_FLOOR`` = 1.05; 0.0
+        disables the floor). Reads the RMSE as √(e² - (m·σ)²), σ the estimated white noise
+        (`noise`), so points that only trace the noise aren't bought. Once the stopping count is
+        found, count() rewinds to the earliest count up to it that achieves the minimum raw RMSE
+        (strictly lossless and monotone in ``error_per_point``)."""
         if error_per_point is None:
             error_per_point = default_error_per_point(self._size)
         if not error_per_point >= 0:
@@ -244,7 +243,7 @@ class Ranking:
         error_per_point: float | None = None,
         max_points: int | None = None,
         max_error: float | None = None,
-        noise_floor: NoiseFloorLike = True,
+        noise_floor: float = DEFAULT_NOISE_FLOOR,
     ) -> tuple[np.ndarray, bool]:
         """(the sorted indices prune() keeps, whether the rmse pass kept all it asked for)."""
         keep, rmse_met = self._select(
@@ -289,7 +288,7 @@ class Ranking:
         error_per_point: float | None,
         max_points: int | None,
         max_error: float | None,
-        noise_floor: NoiseFloorLike = True,
+        noise_floor: float = DEFAULT_NOISE_FLOOR,
     ) -> tuple[np.ndarray, bool]:
         cap = self.n if max_points is None else int(max_points)
         wanted = self.count(error_per_point, noise_floor)
@@ -553,7 +552,7 @@ def prune(
     max_points: int | None = None,
     max_error: float | None = None,
     refit: bool = False,
-    noise_floor: NoiseFloorLike = True,
+    noise_floor: float = DEFAULT_NOISE_FLOOR,
     include_regular_intervals: IntervalLike | None = None,
 ) -> Pruned:
     """The points to keep of a series read as straight lines between them: a Pruned with their times and
@@ -573,17 +572,16 @@ def prune(
         ERROR_AT_A_TENTH / (len(values) / 10), 0.5% of the block's scale at a tenth of the points;
         scaled by the length, it keeps about the same density in long blocks as in short ones, but
         fewer points per hour at a slower sampling rate.
-    noise_floor: bool or finite non-negative multiplier (default True = ``DEFAULT_NOISE_FLOOR`` =
-        1.05; False or 0.0 disables the floor). The rmse pass reads its RMSE above the input's white
-        noise, √(rmse² - (m·σ)²) with σ estimated by signewton.codec's shared noise-floor estimator
-        (`noise` of the result), plus a strictly lossless same-error rewind across any non-monotone
-        dip, so it doesn't keep points that only trace the noise: a quiet block of noise keeps about
-        a tenth as many. Smooth and quantized signals hardly change (σ is about 0). Only on raw
-        scans: σ is 0 (no floor) unless at least 90% of intervals follow one scan cadence (0.5×–1.5×
-        the median scan interval), so a swinging-door or deadband archive, whose points look like
-        noise but aren't, is left alone; pass False for an archive on a regular grid (an
-        interpolated or resampled one) or other already-compressed input. Narrow spikes on the noise
-        are cheap in a time-weighted RMSE either way: max_error (a few σ) keeps them.
+    noise_floor: finite non-negative multiplier (default ``DEFAULT_NOISE_FLOOR`` = 1.05; 0.0
+        disables the floor). The rmse pass reads its RMSE above the input's white noise,
+        √(rmse² - (m·σ)²) with σ estimated by signewton.codec's shared noise-floor estimator
+        (`noise` of the result), so it doesn't keep points that only trace the noise: a quiet block
+        of noise keeps about a tenth as many. Smooth and quantized signals hardly change (σ is about
+        0). Only on raw scans: σ is 0 (no floor) unless at least 90% of intervals follow one scan
+        cadence (0.5×–1.5× the median scan interval), so a swinging-door or deadband archive, whose
+        points look like noise but aren't, is left alone; pass 0 for an archive on a regular grid
+        (an interpolated or resampled one) or other already-compressed input. Narrow spikes on the
+        noise are cheap in a time-weighted RMSE either way: max_error (a few σ) keeps them.
     max_points: a hard cap on the points kept (at least 4: the first, last, minimum and maximum).
     max_error: no input point strays further than this, in value units, from the kept lines: each line
         that strays further is split by farthest reach (from each kept point, the line to the farthest
