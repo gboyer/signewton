@@ -62,6 +62,7 @@ uv run python make_time_report.py   # report/time.html                   (~5 s)
 uv run python make_sdt_report.py    # report/sdt.html and its SVGs       (~4 min)
 uv run python make_prune_report.py  # report/prune.html and its SVGs     (~1.5 min)
 uv run python make_public_report.py # report/public.html and its SVGs    (<1 s, from public_datasets/results.json)
+uv run python make_grid_report.py   # report/grid.html and its SVGs      (~2 min)
 ```
 
 `make_report.py` runs every codec on the report's block groups (`tslab.common.datasets.groups()`: 12 kinds ×
@@ -127,3 +128,6 @@ value-side compression, accuracy, the 12th-difference noise floor, escaped outli
 [public_datasets/](public_datasets/README.md) benchmarks and verifies `signewton.codec` across 14 real-world public dataset families
 (94 series, ~29.2M samples), with SHA-256-verified downloads (`download.py`), analysis (`analyze.py`), and results (`RESULTS.md`,
 `results.json`).
+[grid_resample/](grid_resample/README.md) explores epoch-aligned adaptive grid resampling (`full_tree`, `sparse_tree`, `biased_prune`,
+strict vs. non-nested ladders, and `interp`/`l2_refit`/`huber_refit` operators) as a multi-series complement to `signewton.prune`;
+rendered in `report/grid.html` (`make_grid_report.py`).

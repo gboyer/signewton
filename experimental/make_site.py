@@ -288,6 +288,13 @@ cardinality benchmarks so you can dig into extreme behaviors and design history 
   <p>Windowed vs. fixed-rate quantize-predict-entropy experiments on mixed-regime minutes—the study behind
   <code>signewton.codec</code>'s one-shot quantization design.</p>
 </a>
+<a class='card' href='grid.html'>
+  <span class='tag'>Design experiment</span>
+  <h3>Epoch-Aligned Adaptive Grid Resampling</h3>
+  <p>Evaluating a complementary grid resampler (<code>full_tree</code>, <code>sparse_tree</code>,
+  <code>biased_prune</code>, and L2/Huber operators) for multi-series timestamp alignment, wide-table density, and
+  <code>encode_tagged</code> storage.</p>
+</a>
 </div>"""
 
     (OUT / "experiments.html").write_text(
@@ -371,7 +378,7 @@ bundle = sc.encode_tagged({"sensor_1": sc.SeriesInput(p.values, p.times)}).paylo
 <a class='card' href='experiments.html'>
   <span class='tag'>Deep dives</span>
   <h3>Experiments &amp; Case Studies</h3>
-  <p>34-codec synthetic stress matrix, swinging-door historian (SDT) study, and rate-control experiments.</p>
+  <p>34-codec synthetic stress matrix, swinging-door historian (SDT) study, rate-control experiments, and epoch-aligned adaptive grid resampling.</p>
 </a>
 </div>"""
 
