@@ -16,6 +16,7 @@ from ._noise import noise
 from ._rank import rank_kernel, refine_kernel, trim_aad_scale_kernel
 from ._refit import refit_kernel
 
+NoiseFloorLike = bool | np.bool_ | float
 IntervalLike = float | np.timedelta64 | datetime.timedelta
 
 ERROR_AT_A_TENTH = 0.005
@@ -32,9 +33,9 @@ noisy blocks stop reliably on the noise floor even when the empirical σ estimat
 percent below the curve's residual RMSE."""
 
 
-def _noise_floor_multiplier(noise_floor: bool | float) -> float:
+def _noise_floor_multiplier(noise_floor: NoiseFloorLike) -> float:
     """Resolve ``noise_floor`` (bool or finite non-negative multiplier) to a float."""
-    if isinstance(noise_floor, bool):
+    if isinstance(noise_floor, (bool, np.bool_)):
         return DEFAULT_NOISE_FLOOR if noise_floor else 0.0
     m = float(noise_floor)
     if not (np.isfinite(m) and m >= 0.0):
@@ -176,7 +177,7 @@ class Ranking:
     def count(
         self,
         error_per_point: float | None = None,
-        noise_floor: bool | float = True,
+        noise_floor: NoiseFloorLike = True,
     ) -> int:
         """The first count k where the relative RMSE falls below error_per_point times the points added
         beyond the required ones: where the error left and the points spent, at that exchange rate,
@@ -188,8 +189,8 @@ class Ranking:
         noise_floor: bool or finite non-negative multiplier (default True = ``DEFAULT_NOISE_FLOOR`` =
         1.05; False or 0.0 disables the floor). Reads the RMSE as √(e² - (m·σ)²), σ the estimated
         white noise (`noise`), so points that only trace the noise aren't bought. Once the stopping
-        count is found, count() also performs a strictly lossless same-error rewind to the earliest
-        count whose raw RMSE is already <= the stopping count's raw RMSE."""
+        count is found, count() rewinds to the earliest count up to it that achieves the minimum raw
+        RMSE (strictly lossless and monotone in ``error_per_point``)."""
         if error_per_point is None:
             error_per_point = default_error_per_point(self._size)
         if not error_per_point >= 0:
@@ -210,7 +211,7 @@ class Ranking:
             return self.n
         idx = int(ok[0])
         if idx > 0:
-            idx = int(np.flatnonzero(e_raw[: idx + 1] <= e_raw[idx])[0])
+            idx = int(np.argmin(e_raw[: idx + 1]))
         return self.min_points + idx
 
     def refine(self, keep: npt.ArrayLike, passes: int = 2) -> np.ndarray:
@@ -243,7 +244,7 @@ class Ranking:
         error_per_point: float | None = None,
         max_points: int | None = None,
         max_error: float | None = None,
-        noise_floor: bool | float = True,
+        noise_floor: NoiseFloorLike = True,
     ) -> tuple[np.ndarray, bool]:
         """(the sorted indices prune() keeps, whether the rmse pass kept all it asked for)."""
         keep, rmse_met = self._select(
@@ -288,7 +289,7 @@ class Ranking:
         error_per_point: float | None,
         max_points: int | None,
         max_error: float | None,
-        noise_floor: bool | float = True,
+        noise_floor: NoiseFloorLike = True,
     ) -> tuple[np.ndarray, bool]:
         cap = self.n if max_points is None else int(max_points)
         wanted = self.count(error_per_point, noise_floor)
@@ -552,7 +553,7 @@ def prune(
     max_points: int | None = None,
     max_error: float | None = None,
     refit: bool = False,
-    noise_floor: bool | float = True,
+    noise_floor: NoiseFloorLike = True,
     include_regular_intervals: IntervalLike | None = None,
 ) -> Pruned:
     """The points to keep of a series read as straight lines between them: a Pruned with their times and

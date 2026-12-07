@@ -28,7 +28,9 @@ Two passes choose the points:
   left, relative to the block's scale (1%-trimmed time-weighted mean absolute deviation from the
   median, `trim_aad_1%`), falls below `error_per_point` times the points added: error
   and points traded at a fixed rate, more points for complex blocks, fewer for simple ones,
-  sublinearly. Two O(n) refinement passes then move each point to where it fits best between its
+  sublinearly; if a smaller count up to that point already achieves a lower or equal raw RMSE
+  (a non-monotone dip), `count()` rewinds to the earliest count attaining that minimum (strictly
+  lossless and monotone in `error_per_point`). Two O(n) refinement passes then move each point to where it fits best between its
   neighbours (4-6% above the optimal choice on 1 h blocks).
 - **Choosing `error_per_point`.** Think of it as "Y RMSE at X points": `error_per_point = Y / X`
   (0.01 / 360 for 1% of the block's scale at 360 points). Only the ratio counts (2% at 720 is the
@@ -94,9 +96,11 @@ about the block, on purpose: exact read-back is what the intervals are for.
 noise's σ against them however many points are kept, until nearly all are, so the rmse pass on a
 quiet, noisy block keeps buying points that trace the noise: the block's scale is close to σ, and
 the noise looks like signal relative to it. With the floor it stops on √(e² - (m·σ)²) instead of e
-(with `m = 1.05` by default, giving a 5% cushion against empirical σ estimation variance), followed by
-a strictly lossless same-error rewind to the earliest count whose raw RMSE is already ≤ the stopping
-count's raw RMSE. σ is computed by `signewton.codec`'s shared Rust noise
+(with `m = 1.05` by default, giving a 5% cushion against empirical σ estimation variance and
+chord-through-noise overshoot). Once the raw RMSE is within `m·σ` (leaving roughly `√(m² - 1)·σ`,
+about `0.32σ` at `m = 1.05`, of shape error), no positive `error_per_point` buys more points; on
+noisy blocks, lower `noise_floor` (e.g. `0.5` or `0.0`) rather than `error_per_point` to keep more
+detail. σ is computed by `signewton.codec`'s shared Rust noise
 estimator (`signewton_rs.estimate_noise`, wrapped in `signewton/prune/_noise.py`; `p.noise` reports it):
 regular-cadence series use 12th-order differences with whiteness gating, lower-subband anti-alias
 fallback, and a first-difference step cap, while irregular-cadence series use normalized second

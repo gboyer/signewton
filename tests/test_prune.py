@@ -178,6 +178,8 @@ def test_error_per_point():
         (0.5, 0.5),
         (1.0, 1.0),
         (1.2, 1.2),
+        (np.bool_(True), signewton.prune.DEFAULT_NOISE_FLOOR),
+        (np.bool_(False), 0.0),
     ):
         e = np.sqrt(np.maximum(raw**2 - (mult * sigma) ** 2, 0.0))
         for theta in (1e-4, 1e-3, 1e-2):
@@ -189,16 +191,16 @@ def test_error_per_point():
             ]
             k0 = ok[0] if ok else r.n
             if k0 > r.min_points and ok:
-                want = next(j for j in range(r.min_points, k0 + 1) if raw[j] <= raw[k0])
+                want = r.min_points + int(np.argmin(raw[r.min_points : k0 + 1]))
             else:
                 want = k0
             assert k == want
             assert raw[k] <= raw[k0]
     assert r.count(error_per_point=1e-3) > r.count(error_per_point=1e-2)
-    # Monotonicity in error_per_point across a grid
-    thetas = [1e-5, 1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 5e-2]
+    # Monotonicity in error_per_point across a dense grid (both with and without floor)
+    thetas = np.geomspace(1e-6, 1e-1, 40)
     for floor in (True, False, 0.5, 1.2):
-        ks = [r.count(error_per_point=th, noise_floor=floor) for th in thetas]
+        ks = [r.count(error_per_point=float(th), noise_floor=floor) for th in thetas]
         assert all(a >= b for a, b in itertools.pairwise(ks))
     assert (
         r.count(error_per_point=0) == r.n
