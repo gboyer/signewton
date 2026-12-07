@@ -1214,14 +1214,14 @@ L 932.99976 276.086659
    </g>
    <g id="line2d_112">
     <path d="M 671.95122 375.214912 
-L 734.105634 345.462093 
+L 734.105634 344.168062 
 L 796.260048 273.902625 
 L 858.414463 300.971481 
 L 920.568877 359.729249 
 " clip-path="url(#p17e3156332)" style="fill: none; stroke: #2a78d6; stroke-width: 1.5; stroke-linecap: square"/>
     <g clip-path="url(#p17e3156332)">
      <use xlink:href="#m7b9813dd92" x="671.95122" y="375.214912" style="fill: #2a78d6; stroke: #2a78d6"/>
-     <use xlink:href="#m7b9813dd92" x="734.105634" y="345.462093" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#m7b9813dd92" x="734.105634" y="344.168062" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#m7b9813dd92" x="796.260048" y="273.902625" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#m7b9813dd92" x="858.414463" y="300.971481" style="fill: #2a78d6; stroke: #2a78d6"/>
      <use xlink:href="#m7b9813dd92" x="920.568877" y="359.729249" style="fill: #2a78d6; stroke: #2a78d6"/>
@@ -1263,28 +1263,28 @@ L 932.99976 467.197952
   </g>
   <g id="legend_1">
    <g id="line2d_115">
-    <path d="M 160.486875 504.987891 
-L 169.486875 504.987891 
-L 178.486875 504.987891 
+    <path d="M 159.459609 504.987891 
+L 168.459609 504.987891 
+L 177.459609 504.987891 
 " style="fill: none; stroke: #2a78d6; stroke-width: 1.5; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#m7b9813dd92" x="169.486875" y="504.987891" style="fill: #2a78d6; stroke: #2a78d6"/>
+     <use xlink:href="#m7b9813dd92" x="168.459609" y="504.987891" style="fill: #2a78d6; stroke: #2a78d6"/>
     </g>
    </g>
    <g id="text_82">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="185.686875" y="508.137891" transform="rotate(-0 185.686875 508.137891)">SDT archive + SigNewton (defaults)</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="184.659609" y="508.137891" transform="rotate(-0 184.659609 508.137891)">SDT archive + SigNewton (defaults)</text>
    </g>
    <g id="line2d_116">
-    <path d="M 363.466406 504.987891 
-L 372.466406 504.987891 
-L 381.466406 504.987891 
+    <path d="M 364.493672 504.987891 
+L 373.493672 504.987891 
+L 382.493672 504.987891 
 " style="fill: none; stroke: #eb6834; stroke-width: 1.5; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#mb8814ed14e" x="372.466406" y="504.987891" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
+     <use xlink:href="#mb8814ed14e" x="373.493672" y="504.987891" style="fill: #eb6834; stroke: #eb6834; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_83">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="388.666406" y="508.137891" transform="rotate(-0 388.666406 508.137891)">every scan with signewton.codec, no SDT: coarsest B whose max error is within SDT's</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start" x="389.693672" y="508.137891" transform="rotate(-0 389.693672 508.137891)">every scan with signewton.codec, no SDT: coarsest B whose max error is within SDT's</text>
    </g>
   </g>
  </g>

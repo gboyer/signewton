@@ -1,30 +1,30 @@
 <!doctype html>
 <html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>signewton.codec on swinging-door historian data</title><style>
-:root{--bg:#fff;--fg:#1a1a1a;--muted:#666;--line:#ddd;--surface:#f7f7f8;--surface-hover:#eeeef0;--accent:#2a5bd7;--accent-bg:#eaf0ff;--hl:#dcefdc;--l1:#e8f3e8;--l2:#fff3cc;--l3:#ffe0cc;--l4:#ffcccc}
-@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--muted:#999;--line:#333;--surface:#202022;--surface-hover:#2a2a2e;--accent:#7aa2ff;--accent-bg:#1c2740;--hl:#254025;--l1:#1f2e1f;--l2:#3a3418;--l3:#40291a;--l4:#452020}}
+:root{--bg:#fff;--fg:#1a1a1a;--muted:#5c6370;--line:#dde0e4;--surface:#f7f8fa;--surface-hover:#eceef2;--accent:#4c2a85;--accent-2:#2a5bd7;--accent-bg:#efeaf8;--hl:#dcefdc;--l1:#e8f3e8;--l2:#fff3cc;--l3:#ffe0cc;--l4:#ffcccc}
+@media (prefers-color-scheme:dark){:root{--bg:#151618;--fg:#e8eaed;--muted:#9aa0a6;--line:#2f3237;--surface:#1e2024;--surface-hover:#282b30;--accent:#b695f8;--accent-2:#7aa2ff;--accent-bg:#2a223b;--hl:#254025;--l1:#1f2e1f;--l2:#3a3418;--l3:#40291a;--l4:#452020}}
 *{box-sizing:border-box}
-body{background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,sans-serif;max-width:1200px;margin:0 auto;padding:0 20px 48px}
-a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+body{background:var(--bg);color:var(--fg);font:15px/1.58 system-ui,-apple-system,sans-serif;max-width:1200px;margin:0 auto;padding:0 20px 56px}
+a{color:var(--accent-2);text-decoration:none}a:hover{text-decoration:underline}
 header.site-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;margin-bottom:20px;border-bottom:1px solid var(--line)}
-header.site-header .brand{font-weight:700;font-size:16px;color:var(--fg);letter-spacing:-0.01em}
+header.site-header .brand{font-weight:700;font-size:17px;color:var(--fg);letter-spacing:-0.02em}
 header.site-header .brand:hover{text-decoration:none}
 nav.site-nav{display:flex;flex-wrap:wrap;gap:4px}
-nav.site-nav a{padding:4px 10px;border-radius:6px;font-size:13.5px;color:var(--muted);font-weight:500}
+nav.site-nav a{padding:5px 10px;border-radius:6px;font-size:13.5px;color:var(--muted);font-weight:500}
 nav.site-nav a:hover{background:var(--surface-hover);color:var(--fg);text-decoration:none}
 nav.site-nav a.active{background:var(--accent-bg);color:var(--accent);font-weight:600}
 h1{font-size:28px;line-height:1.2;margin:8px 0 12px;letter-spacing:-0.02em}
-h2{margin-top:36px;border-top:1px solid var(--line);padding-top:16px;font-size:20px}
+h2{margin-top:38px;border-top:1px solid var(--line);padding-top:16px;font-size:20px;letter-spacing:-0.01em}
 h3{margin-top:24px;font-size:16.5px}
-table{border-collapse:collapse;margin:8px 0 12px;font-size:13.5px;font-variant-numeric:tabular-nums;display:block;overflow-x:auto}
-th,td{border:1px solid var(--line);padding:4px 8px;text-align:right;white-space:nowrap}
-th{background:var(--surface)}
+table{border-collapse:collapse;margin:8px 0 14px;font-size:13.5px;font-variant-numeric:tabular-nums;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:5px 9px;text-align:right;white-space:nowrap}
+th{background:var(--surface);font-weight:600}
 th:first-child,td:first-child,td.l,th.l{text-align:left}
 td.best{background:var(--hl);font-weight:600}
 td.r1{background:var(--l1)}td.r2{background:var(--l2)}td.r3{background:var(--l3)}td.r4{background:var(--l4)}
 tr.fam td:first-child{border-left:4px solid var(--c,var(--line))}
-img{max-width:100%;height:auto;background:#fff;border-radius:4px}
+img{max-width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:6px;display:block}
 nav.toc{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin:18px 0 24px}
-nav.toc h2{margin:0 0 8px;padding:0;border:0;font-size:14px;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted)}
+nav.toc h2{margin:0 0 8px;padding:0;border:0;font-size:13px;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted)}
 nav.toc ul{columns:2;list-style:none;padding-left:0;margin:0;font-size:14px}
 nav.toc li{margin:3px 0;break-inside:avoid}
 nav.toc ul ul{columns:1;padding-left:16px;font-size:13px}
@@ -34,19 +34,40 @@ details.data-table>summary{cursor:pointer;padding:8px 12px;font-size:13.5px;font
 details.data-table>summary:hover{color:var(--fg)}
 details.data-table[open]>summary{border-bottom:1px solid var(--line);color:var(--fg)}
 details.data-table>.table-wrap{padding:8px 12px;background:var(--bg);border-radius:0 0 6px 6px}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0 22px}
+.kpi{padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.kpi .kpi-val{font-size:24px;font-weight:700;letter-spacing:-0.02em;color:var(--accent);line-height:1.15}
+.kpi .kpi-label{font-size:13.5px;font-weight:600;color:var(--fg);margin-top:4px}
+.kpi .kpi-sub{font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
 .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin:18px 0 20px}
 .pillar{padding:16px 18px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
 .pillar h3{margin:0 0 6px;font-size:17px}
 .pillar p{margin:0;font-size:14px;color:var(--muted);line-height:1.5}
 .pillar p strong,.pillar p b{color:var(--fg)}
-.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin:20px 0 28px}
-.card{display:block;padding:16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);transition:border-color 0.15s}
+.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;margin:18px 0 26px}
+.card{display:block;padding:15px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);transition:border-color 0.15s}
 .card:hover{border-color:var(--accent);text-decoration:none}
-.card .tag{display:inline-block;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);margin-bottom:4px}
+.card .tag{display:inline-block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);margin-bottom:4px}
 .card h3{margin:0 0 6px;font-size:16px;color:var(--accent)}
 .card p{margin:0;font-size:13.5px;color:var(--muted);line-height:1.45}
-.figure-card{margin:18px 0 24px;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
-.figure-card figcaption{margin-top:8px;font-size:13.5px;color:var(--muted)}
+.figure-card{margin:16px 0 24px;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.figure-card figcaption{margin-top:8px;font-size:13.5px;color:var(--muted);line-height:1.45}
+.compare-box{margin:16px 0 24px;padding:14px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.compare-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.compare-title{font-size:13.5px;font-weight:600;color:var(--fg)}
+.compare-pills{display:flex;flex-wrap:wrap;gap:6px}
+.compare-pills button{appearance:none;border:1px solid var(--line);background:var(--bg);color:var(--muted);padding:4px 11px;border-radius:999px;font-size:12.5px;font-weight:500;cursor:pointer;transition:all 0.12s}
+.compare-pills button:hover{color:var(--fg);border-color:var(--accent)}
+.compare-pills button.active{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+.compare-panel{display:none}
+.compare-panel.active{display:block}
+.compare-caption{margin-top:8px;font-size:13.5px;color:var(--muted);line-height:1.45}
+.snippet-box{margin:14px 0 20px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.snippet-head{padding:6px 12px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);border-bottom:1px solid var(--line)}
+.snippet-box pre{margin:0;border:0;border-radius:0;background:transparent;padding:10px 14px}
+.callout{margin:16px 0;padding:12px 15px;border-left:3px solid var(--accent);background:var(--surface);border-radius:0 6px 6px 0;font-size:14px}
+.decision-table{display:table;width:100%}
+.decision-table td,.decision-table th{white-space:normal}
 pre{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:12px 14px;overflow-x:auto;font-size:13px;line-height:1.45}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em}
 pre code{font-size:13px}
@@ -54,7 +75,7 @@ blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid var(--line);colo
 hr{border:0;border-top:1px solid var(--line);margin:24px 0}
 .muted{color:var(--muted)}
 </style></head><body>
-<header class='site-header'><a class='brand' href='index.html'>SigNewton</a><nav class='site-nav' aria-label='Site navigation'><a href='index.html'>Overview</a><a href='public.html'>Benchmarks</a><a href='time.html'>Timestamps</a><a href='series.html'>Multi-Series</a><a href='prune.html'>Prune</a><a href='spec.html'>Spec</a><a href='experiments.html' class='active'>Experiments</a></nav></header>
+<header class='site-header'><a class='brand' href='index.html'>SigNewton</a><nav class='site-nav' aria-label='Site navigation'><a href='index.html'>Overview</a><a href='values.html'>Values</a><a href='time.html'>Timestamps</a><a href='prune.html'>Prune</a><a href='series.html'>Multi-Series</a><a href='pipeline.html'>All Together</a><a href='spec.html'>Spec</a><a href='experiments.html' class='active'>Experiments</a></nav></header>
 <h1>signewton.codec on swinging-door historian data</h1>
 <p>Process historians that use <b>swinging-door trending</b> (SDT, as in PI and similar systems) scan each
 tag at a fixed rate, drop readings within an exception deadband (ExcDev) of the last reported value, and archive only
@@ -126,7 +147,7 @@ the noise floor if it has a regular cadence—at least 90% of its intervals equa
 median of 15 evenly spaced intervals)—and noise is then estimated strictly from consecutive scans. As a result, an
 archive that retained nearly every scan is treated like raw sensor data and gets the floor, while sparser archives keep
 their exact values. The table below sweeps five CompDev multipliers per tag (with ExcDev = CompDev / 2, 1 h blocks,
-across all 5 days) against the same data with the noise floor disabled.</p><details class='data-table'><summary>Show noise-floor sweep table (30 rows)</summary><div class='table-wrap'><table><tr><th class='l'>tag</th><th>CompDev</th><th>points per day</th><th>one-scan share</th><th>blocks floored</th><th>kB per day</th><th>noise floor off</th><th>max error</th><th>exact</th></tr><tr><td>temperature</td><td>0.025</td><td>48,119</td><td>51%–56%</td><td>0 of 120</td><td>44.60</td><td>44.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.05</td><td>27,252</td><td>23%–32%</td><td>0 of 120</td><td>30.60</td><td>30.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.1</td><td>7,802</td><td>1%–6%</td><td>0 of 120</td><td>11.60</td><td>11.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.2</td><td>1,668</td><td>–</td><td>–</td><td>3.50</td><td>3.50</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>385</td><td>–</td><td>–</td><td>1.22</td><td>1.22</td><td>exact</td><td>100%</td></tr><tr><td>flow</td><td>0.25</td><td>67,577</td><td>75%–79%</td><td>0 of 120</td><td>62.86</td><td>62.86</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.5</td><td>52,838</td><td>57%–61%</td><td>0 of 120</td><td>54.04</td><td>54.04</td><td>exact</td><td>100%</td></tr><tr><td></td><td>1</td><td>32,678</td><td>33%–39%</td><td>0 of 120</td><td>38.38</td><td>38.38</td><td>exact</td><td>100%</td></tr><tr><td></td><td>2</td><td>10,030</td><td>5%–11%</td><td>0 of 120</td><td>14.64</td><td>14.64</td><td>exact</td><td>100%</td></tr><tr><td></td><td>4</td><td>844</td><td>–</td><td>–</td><td>1.98</td><td>1.98</td><td>exact</td><td>100%</td></tr><tr><td>tank-level</td><td>0.05</td><td>1,651</td><td>–</td><td>–</td><td>3.74</td><td>3.74</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.1</td><td>52</td><td>–</td><td>–</td><td>0.47</td><td>0.47</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.2</td><td>51</td><td>–</td><td>–</td><td>0.46</td><td>0.46</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>51</td><td>–</td><td>–</td><td>0.47</td><td>0.47</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.8</td><td>51</td><td>–</td><td>–</td><td>0.48</td><td>0.48</td><td>exact</td><td>100%</td></tr><tr><td>valve</td><td>0.125</td><td>71</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.25</td><td>71</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.5</td><td>57</td><td>–</td><td>–</td><td>0.32</td><td>0.32</td><td>exact</td><td>100%</td></tr><tr><td></td><td>1</td><td>57</td><td>–</td><td>–</td><td>0.34</td><td>0.34</td><td>exact</td><td>100%</td></tr><tr><td></td><td>2</td><td>54</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td>ph-float32</td><td>0.005</td><td>46,078</td><td>46%–52%</td><td>0 of 120</td><td>84.06</td><td>84.06</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.01</td><td>25,292</td><td>19%–26%</td><td>0 of 120</td><td>51.80</td><td>51.80</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.02</td><td>8,153</td><td>0%–4%</td><td>0 of 120</td><td>19.44</td><td>19.44</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.04</td><td>1,936</td><td>–</td><td>–</td><td>5.79</td><td>5.79</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.08</td><td>475</td><td>–</td><td>–</td><td>1.93</td><td>1.93</td><td>0.00038</td><td>4%</td></tr><tr><td>motor-current</td><td>0.05</td><td>82,351</td><td>94%–96%</td><td>120 of 120</td><td>54.66</td><td>98.93 (-45%)</td><td>0.6</td><td>4%</td></tr><tr><td></td><td>0.1</td><td>78,248</td><td>89%–92%</td><td>99 of 120</td><td>63.49</td><td>96.66 (-34%)</td><td>0.6</td><td>21%</td></tr><tr><td></td><td>0.2</td><td>70,974</td><td>80%–84%</td><td>0 of 120</td><td>90.99</td><td>90.99</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>58,601</td><td>64%–70%</td><td>0 of 120</td><td>79.41</td><td>79.41</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.8</td><td>39,837</td><td>45%–51%</td><td>0 of 120</td><td>59.09</td><td>59.09</td><td>exact</td><td>100%</td></tr></table><p class='muted'><i>One-scan share</i> is the range across 1 h blocks with at least 256 points
+across all 5 days) against the same data with the noise floor disabled.</p><details class='data-table'><summary>Show noise-floor sweep table (30 rows)</summary><div class='table-wrap'><table><tr><th class='l'>tag</th><th>CompDev</th><th>points per day</th><th>one-scan share</th><th>blocks floored</th><th>kB per day</th><th>noise floor off</th><th>max error</th><th>exact</th></tr><tr><td>temperature</td><td>0.025</td><td>48,119</td><td>51%–56%</td><td>0 of 120</td><td>44.60</td><td>44.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.05</td><td>27,252</td><td>23%–32%</td><td>0 of 120</td><td>30.60</td><td>30.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.1</td><td>7,802</td><td>1%–6%</td><td>0 of 120</td><td>11.60</td><td>11.60</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.2</td><td>1,668</td><td>–</td><td>–</td><td>3.50</td><td>3.50</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>385</td><td>–</td><td>–</td><td>1.22</td><td>1.22</td><td>exact</td><td>100%</td></tr><tr><td>flow</td><td>0.25</td><td>67,577</td><td>75%–79%</td><td>0 of 120</td><td>62.86</td><td>62.86</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.5</td><td>52,838</td><td>57%–61%</td><td>0 of 120</td><td>54.04</td><td>54.04</td><td>exact</td><td>100%</td></tr><tr><td></td><td>1</td><td>32,678</td><td>33%–39%</td><td>0 of 120</td><td>38.38</td><td>38.38</td><td>exact</td><td>100%</td></tr><tr><td></td><td>2</td><td>10,030</td><td>5%–11%</td><td>0 of 120</td><td>14.64</td><td>14.64</td><td>exact</td><td>100%</td></tr><tr><td></td><td>4</td><td>844</td><td>–</td><td>–</td><td>1.98</td><td>1.98</td><td>exact</td><td>100%</td></tr><tr><td>tank-level</td><td>0.05</td><td>1,651</td><td>–</td><td>–</td><td>3.74</td><td>3.74</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.1</td><td>52</td><td>–</td><td>–</td><td>0.47</td><td>0.47</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.2</td><td>51</td><td>–</td><td>–</td><td>0.46</td><td>0.46</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>51</td><td>–</td><td>–</td><td>0.47</td><td>0.47</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.8</td><td>51</td><td>–</td><td>–</td><td>0.48</td><td>0.48</td><td>exact</td><td>100%</td></tr><tr><td>valve</td><td>0.125</td><td>71</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.25</td><td>71</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.5</td><td>57</td><td>–</td><td>–</td><td>0.32</td><td>0.32</td><td>exact</td><td>100%</td></tr><tr><td></td><td>1</td><td>57</td><td>–</td><td>–</td><td>0.34</td><td>0.34</td><td>exact</td><td>100%</td></tr><tr><td></td><td>2</td><td>54</td><td>–</td><td>–</td><td>0.35</td><td>0.35</td><td>exact</td><td>100%</td></tr><tr><td>ph-float32</td><td>0.005</td><td>46,078</td><td>46%–52%</td><td>0 of 120</td><td>84.06</td><td>84.06</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.01</td><td>25,292</td><td>19%–26%</td><td>0 of 120</td><td>51.80</td><td>51.80</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.02</td><td>8,153</td><td>0%–4%</td><td>0 of 120</td><td>19.44</td><td>19.44</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.04</td><td>1,936</td><td>–</td><td>–</td><td>5.79</td><td>5.79</td><td>0.00076</td><td>3%</td></tr><tr><td></td><td>0.08</td><td>475</td><td>–</td><td>–</td><td>1.93</td><td>1.93</td><td>0.00038</td><td>4%</td></tr><tr><td>motor-current</td><td>0.05</td><td>82,351</td><td>94%–96%</td><td>120 of 120</td><td>54.66</td><td>98.93 (-45%)</td><td>0.6</td><td>4%</td></tr><tr><td></td><td>0.1</td><td>78,248</td><td>89%–92%</td><td>98 of 120</td><td>63.90</td><td>96.66 (-34%)</td><td>0.6</td><td>21%</td></tr><tr><td></td><td>0.2</td><td>70,974</td><td>80%–84%</td><td>0 of 120</td><td>90.99</td><td>90.99</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.4</td><td>58,601</td><td>64%–70%</td><td>0 of 120</td><td>79.41</td><td>79.41</td><td>exact</td><td>100%</td></tr><tr><td></td><td>0.8</td><td>39,837</td><td>45%–51%</td><td>0 of 120</td><td>59.09</td><td>59.09</td><td>exact</td><td>100%</td></tr></table><p class='muted'><i>One-scan share</i> is the range across 1 h blocks with at least 256 points
 (smaller blocks skip the noise floor). <i>Blocks floored</i> counts how many of those blocks decode differently when the
 noise floor is off. <i>Max error</i> is the worst |decoded − archived| at default settings, measured in each tag's own
 baseline CompDev so rows within a tag remain comparable. <i>Exact</i> is the percentage of points decoded bit-exact at
