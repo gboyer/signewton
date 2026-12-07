@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
 use signewton_codec::{decode_group, BlockSizing, EncodeOptions, Params, TaggedOptions, TimeUnit};
-use signewton_prune::pipeline::{encode_group, encode_tagged, PipelineOptions, PruneSeriesInput};
+use signewton_prune::pipeline::{
+    encode_group, encode_tagged, end_to_end_max_error, max_block_codec_floor, PipelineOptions,
+    PruneDiagnostics, PruneSeriesInput,
+};
 use signewton_prune::{
     prune_axis, rank_axis, PruneOptions, RegularInterval, TimeAxis, DEFAULT_NOISE_FLOOR,
 };
@@ -113,22 +116,25 @@ fn gen_values(rng: &mut SplitMix64, n: usize) -> Vec<f64> {
     }
 }
 
-fn brute_max_dev_f64(tau_orig: &[f64], x: &[f64], kept_idx: &[usize]) -> f64 {
+fn brute_max_dev_f64(tau_orig: &[f64], x: &[f64], kept_idx: &[usize], kept_vals: &[f64]) -> f64 {
     let mut worst = 0.0_f64;
-    for w in kept_idx.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        if !(x[a].is_finite() && x[b].is_finite()) {
+    for s in 0..kept_idx.len().saturating_sub(1) {
+        let a = kept_idx[s];
+        let b = kept_idx[s + 1];
+        let va = kept_vals[s];
+        let vb = kept_vals[s + 1];
+        if !(va.is_finite() && vb.is_finite()) {
             continue;
         }
         let du = tau_orig[b] - tau_orig[a];
         for j in (a + 1)..b {
             let d = if du > 0.0 {
-                let pred = x[a] + (x[b] - x[a]) * ((tau_orig[j] - tau_orig[a]) / du);
+                let alpha = (tau_orig[j] - tau_orig[a]) / du;
+                let pred = va * (1.0 - alpha) + vb * alpha;
                 (x[j] - pred).abs()
             } else {
-                let lo = x[a].min(x[b]);
-                let hi = x[a].max(x[b]);
+                let lo = va.min(vb);
+                let hi = va.max(vb);
                 0.0_f64.max(x[j] - hi).max(lo - x[j])
             };
             worst = worst.max(d);
@@ -174,7 +180,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
         let use_iv = !refit && n > 0 && rng.bool(1, 4);
 
         let kind = rng.range_usize(0, 3);
-        let (res, tau_orig, required_from_rank) = match kind {
+        let (res, tau_orig, required_from_rank, wanted, min_pts) = match kind {
             0 => {
                 // Signed i64 (including negative start and occasional vertical steps).
                 let mut ts = Vec::with_capacity(n);
@@ -196,6 +202,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                 let iv = use_iv.then(|| RegularInterval::Int(rng.range_i64(10, 500)));
                 let r = rank_axis(TimeAxis::Int64(&ts), &vals, iv)
                     .unwrap_or_else(|e| panic!("iter {iter}: rank_axis i64 failed: {e}"));
+                let wanted = r.count(epp, noise_floor).unwrap();
                 let res = prune_axis(
                     TimeAxis::Int64(&ts),
                     &vals,
@@ -211,7 +218,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                     .iter()
                     .map(|&v| (v.wrapping_sub(ts.first().copied().unwrap_or(0)) as u64) as f64)
                     .collect();
-                (res, tau, r.required())
+                (res, tau, r.required(), wanted, r.min_points())
             }
             1 => {
                 // Wide u64.
@@ -226,6 +233,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                 let iv = use_iv.then(|| RegularInterval::Int(rng.range_i64(10, 1000)));
                 let r = rank_axis(TimeAxis::UInt64(&ts), &vals, iv)
                     .unwrap_or_else(|e| panic!("iter {iter}: rank_axis u64 failed: {e}"));
+                let wanted = r.count(epp, noise_floor).unwrap();
                 let res = prune_axis(
                     TimeAxis::UInt64(&ts),
                     &vals,
@@ -241,7 +249,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                     .iter()
                     .map(|&v| (v - ts.first().copied().unwrap_or(0)) as f64)
                     .collect();
-                (res, tau, r.required())
+                (res, tau, r.required(), wanted, r.min_points())
             }
             _ => {
                 // Float64 timestamps.
@@ -256,6 +264,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                 let iv = use_iv.then(|| RegularInterval::Float(rng.uniform() * 50.0 + 1.0));
                 let r = rank_axis(TimeAxis::Float64(&ts), &vals, iv)
                     .unwrap_or_else(|e| panic!("iter {iter}: rank_axis f64 failed: {e}"));
+                let wanted = r.count(epp, noise_floor).unwrap();
                 let res = prune_axis(
                     TimeAxis::Float64(&ts),
                     &vals,
@@ -269,7 +278,7 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
                 .unwrap_or_else(|e| panic!("iter {iter}: prune_axis f64 failed: {e}"));
                 let t0 = ts.first().copied().unwrap_or(0.0);
                 let tau: Vec<f64> = ts.iter().map(|&v| v - t0).collect();
-                (res, tau, r.required())
+                (res, tau, r.required(), wanted, r.min_points())
             }
         };
 
@@ -296,16 +305,108 @@ fn prop_prune_axis_invariants_across_axes_and_options() {
         assert!(res.max_error >= 0.0, "iter {iter}");
         if let Some(mp) = max_points {
             assert_eq!(res.max_points_met, res.indices.len() <= mp, "iter {iter}");
-        }
-        if !refit && vals.iter().all(|v| v.is_finite()) {
-            let brute = brute_max_dev_f64(&tau_orig, &vals, &res.indices);
-            let scale = res.max_error.max(brute).max(1.0);
+            if mp < min_pts {
+                assert_eq!(res.rmse_met, wanted == min_pts, "iter {iter}");
+            } else if max_error.is_none() {
+                assert_eq!(res.rmse_met, wanted <= mp, "iter {iter}");
+            }
+        } else {
             assert!(
-                (res.max_error - brute).abs() <= 1e-9 * scale + 1e-12,
-                "iter {iter}: max_error={} vs brute={brute}",
-                res.max_error
+                res.rmse_met,
+                "iter {iter}: unconstrained max_points should meet rmse"
             );
         }
+        if let Some(me) = max_error {
+            assert_eq!(
+                res.max_error_met,
+                res.max_error <= me * (1.0 + 1e-12),
+                "iter {iter}: max_error_met={}, max_error={}, me={me}",
+                res.max_error_met,
+                res.max_error
+            );
+            if res.max_error_met {
+                assert!(
+                    res.max_error <= me * (1.0 + 1e-12),
+                    "iter {iter}: max_error_met contradicts max_error={} > {me}",
+                    res.max_error
+                );
+            }
+            if max_points.is_none()
+                && !refit
+                && res.span.is_finite()
+                && res.span < 1e100
+                && me >= 1e-6 * res.span.max(1.0)
+            {
+                assert!(
+                    res.max_error_met,
+                    "iter {iter}: unconstrained should meet max_error={me}"
+                );
+            }
+        } else {
+            assert!(res.max_error_met, "iter {iter}");
+        }
+
+        // Brute-force max_error verification across ALL regimes (including gaps and refit).
+        let brute = brute_max_dev_f64(&tau_orig, &vals, &res.indices, &res.values);
+        let scale = res.max_error.max(brute).max(1.0);
+        assert!(
+            (res.max_error - brute).abs() <= 1e-9 * scale + 1e-12,
+            "iter {iter}: max_error={} vs brute={brute}",
+            res.max_error
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_pipeline_e2e_bounds(
+    iter: usize,
+    label: &str,
+    orig_times: &[i64],
+    orig_vals: &[f64],
+    dec_times: &[i64],
+    dec_vals: &[f64],
+    dec_block_sizes: &[i64],
+    me: Option<f64>,
+    diag: &PruneDiagnostics,
+) {
+    let (Some(e), true) = (me, diag.max_error_met) else {
+        return;
+    };
+    if !orig_vals.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let kept_idx: Vec<usize> = dec_times
+        .iter()
+        .map(|&ts| ((ts - orig_times[0]) / 5) as usize)
+        .collect();
+    let err = end_to_end_max_error(orig_times, orig_vals, &kept_idx, dec_vals);
+    let bs_usize: Vec<usize> = dec_block_sizes.iter().map(|&b| b as usize).collect();
+    let floor = max_block_codec_floor(dec_vals, &bs_usize, 16);
+    let scale = err.max(e).max(1.0);
+    assert!(
+        err <= e + floor * 1.01 + 1e-9 * scale + 1e-12,
+        "iter {iter} ({label}): err={err} > e={e} + floor={floor}"
+    );
+    let exceeded = err > e * (1.0 + 1e-12);
+    assert_eq!(
+        diag.codec_max_error_exceeded.is_some(),
+        exceeded,
+        "iter {iter} ({label}): reported={:?}, err={err}, e={e}, floor={floor}",
+        diag.codec_max_error_exceeded
+    );
+    if let Some(rep) = diag.codec_max_error_exceeded {
+        assert!(
+            (rep - err).abs() <= 1e-12 * scale,
+            "iter {iter} ({label}): rep={rep} vs err={err}"
+        );
+    }
+    let slack = (e - diag.max_error).max(0.0);
+    if floor <= slack * (1.0 - 1e-6) {
+        assert!(
+            err <= e * (1.0 + 1e-9) + 1e-12,
+            "iter {iter} ({label}): floor={floor} <= slack={slack} yet err={err} > e={e}"
+        );
+        assert_eq!(diag.codec_max_error_exceeded, None);
     }
 }
 
@@ -336,9 +437,20 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
             &EncodeOptions::default().with_params(Params::default().with_noise_floor_sigma(1.0)),
         )
         .unwrap_or_else(|e| panic!("iter {iter}: pipeline encode_group failed: {e}"));
-        let dec = decode_group(&enc.payload).expect("decode_group succeeds");
-        assert!(dec.times.is_some());
-        assert_eq!(dec.values.len(), dec.times.as_ref().unwrap().len());
+        let dec = decode_group(&enc.group.payload).expect("decode_group succeeds");
+        let dec_times = dec.times.as_deref().expect("decoded times present");
+        assert_eq!(dec.values.len(), dec_times.len());
+        check_pipeline_e2e_bounds(
+            iter,
+            "group",
+            &t,
+            &vals,
+            dec_times,
+            &dec.values,
+            &dec.block_sizes,
+            me,
+            &enc.diagnostics,
+        );
 
         // Also test mixed pruned + raw encode_tagged.
         let raw_n = rng.range_usize(0, 200);
@@ -363,9 +475,21 @@ fn prop_pipeline_encode_roundtrip_mixed_tagged_and_group() {
             &TaggedOptions::default(),
         )
         .unwrap_or_else(|e| panic!("iter {iter}: pipeline encode_tagged failed: {e}"));
-        let dec_tag = decode_group(&enc_tag.payload).expect("decode_group tagged succeeds");
+        let dec_tag = decode_group(&enc_tag.group.payload).expect("decode_group tagged succeeds");
         let views = dec_tag.series().unwrap();
         assert_eq!(views.len(), 2);
+        let pruned_view = views.iter().find(|v| v.tag == "PRUNED").unwrap();
+        check_pipeline_e2e_bounds(
+            iter,
+            "tagged",
+            &t,
+            &vals,
+            pruned_view.times.unwrap(),
+            pruned_view.values,
+            pruned_view.block_sizes,
+            me,
+            enc_tag.diagnostics[0].as_ref().unwrap(),
+        );
         let raw_view = views.iter().find(|v| v.tag == "RAW").unwrap();
         assert_eq!(raw_view.values.len(), raw_n);
     }

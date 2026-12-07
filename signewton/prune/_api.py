@@ -119,7 +119,7 @@ def _emit_prune_warnings(
     mp: int | None,
     me: float | None,
     pruned_max_error: float = 0.0,
-    codec_vertex_overshoot: float = 0.0,
+    codec_max_error_exceeded: float | None = None,
 ) -> None:
     if not max_points_met:
         why = [f"{gaps} for gaps (non-finite values)"] if gaps else []
@@ -135,10 +135,10 @@ def _emit_prune_warnings(
             "max_error pass keeps about half the points or more",
             stacklevel=3,
         )
-    if me is not None and codec_vertex_overshoot > 0.0:
+    if me is not None and codec_max_error_exceeded is not None:
         warnings.warn(
-            f"prune: codec quantization added {codec_vertex_overshoot:.3g} "
-            f"error on top of pruned max_error={pruned_max_error:.3g}, "
+            f"prune: codec quantization pushed end-to-end max_error to "
+            f"{codec_max_error_exceeded:.6g} (pruned={pruned_max_error:.6g}), "
             f"exceeding max_error={me:g} "
             "(codec precision floor is block_range / "
             "bits_divisor(max_quantize_bits)); "
@@ -1062,8 +1062,8 @@ def encode_group(
     and uses ``0.35 * pruned.rmse`` as ``absolute_tolerance`` (0 when ``rmse == 0`` or
     ``include_regular_intervals`` is set), and splits ``max_error=E`` 90/10 between
     pruner and codec when no regular intervals are requested. Warns if the codec's
-    precision floor (``block_range / bits_divisor(max_quantize_bits)``) pushes decoded
-    vertices past ``max_error``.
+    precision floor (``block_range / bits_divisor(max_quantize_bits)``) pushes
+    end-to-end max error past ``max_error``.
     """
     if not isinstance(refit, (bool, np.bool_)):
         raise TypeError("refit must be a bool")
@@ -1187,7 +1187,7 @@ def encode_tagged(
     Accepts both ``PruneSeriesInput`` (pruned with ``noise_floor_sigma=0.0`` and 90/10
     ``max_error`` splitting; requires ``params.time_error == 0.0`` when any series is
     pruned) and pass-through ``SeriesInput``. Warns if the codec's precision floor
-    pushes any pruned series' decoded vertices past its ``max_error``.
+    pushes any pruned series' end-to-end max error past its ``max_error``.
     """
     if not isinstance(block_sizing, TimeBlockSizing):
         _args.fixed_sizes(0, block_sizing)

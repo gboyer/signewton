@@ -389,7 +389,7 @@ def prune_encode_group(
     float,
     bool,
     float,
-    float,
+    float | None,
 ]: ...
 def prune_encode_tagged(
     tags: list[str],
@@ -433,5 +433,7 @@ def prune_encode_tagged(
     ],
     npt.NDArray[np.int64],
     npt.NDArray[np.int64],
-    list[tuple[float, int, int, int, int, int, float, bool, float, float] | None],
+    list[
+        tuple[float, int, int, int, int, int, float, bool, float, float | None] | None
+    ],
 ]: ...

@@ -15,7 +15,8 @@ pub mod refit;
 pub mod scale;
 
 pub use pipeline::{
-    encode_group, encode_tagged, prune_for_codec, PipelineError, PipelineOptions, PruneSeriesInput,
+    encode_group, encode_tagged, prune_for_codec, EncodedPrunedGroup, EncodedPrunedTagged,
+    PipelineError, PipelineOptions, PruneDiagnostics, PruneSeriesInput,
     DEFAULT_CODEC_TOLERANCE_RATIO, DEFAULT_MAX_ERROR_CODEC_FRACTION,
 };
 pub use prune::{
@@ -897,7 +898,8 @@ mod tests {
                     .with_tag("noisy"),
             )
             .unwrap();
-            let dec = decode_group(&enc.payload).unwrap();
+            assert_eq!(enc.diagnostics.codec_max_error_exceeded, None);
+            let dec = decode_group(&enc.group.payload).unwrap();
             let dec_times = dec.times.as_deref().unwrap();
             let err = linear_interp_max_error(&t, &noisy, dec_times, &dec.values);
             assert!(
@@ -931,7 +933,15 @@ mod tests {
         )
         .unwrap();
 
-        let dec_tagged = decode_group(&enc_tagged.payload).unwrap();
+        let dec_tagged = decode_group(&enc_tagged.group.payload).unwrap();
+        assert_eq!(
+            enc_tagged.diagnostics[0]
+                .as_ref()
+                .unwrap()
+                .codec_max_error_exceeded,
+            None
+        );
+        assert!(enc_tagged.diagnostics[1].is_none());
         let views = dec_tagged.series().unwrap();
         assert_eq!(views[0].tag, "pruned_sig");
         assert_eq!(views[1].tag, "raw_sig");
@@ -1042,5 +1052,199 @@ mod tests {
             &EncodeOptions::default().with_params(Params::default().with_time_error(0.05)),
         );
         assert!(err_te.is_err());
+    }
+
+    #[test]
+    fn codec_floor_and_end_to_end_overshoot_helpers() {
+        use crate::pipeline::{
+            bits_divisor, end_to_end_max_error, max_block_codec_floor,
+            measure_codec_max_error_overshoot,
+        };
+        use signewton_codec::{
+            decode_group, BlockSizing, EncodeOptions, FluxError, SeriesOrder, TaggedOptions,
+            TimeUnit,
+        };
+        use std::cell::Cell;
+
+        // 1. bits_divisor values
+        assert_eq!(bits_divisor(16), 65_535.0);
+        assert_eq!(bits_divisor(20), 65_535.0);
+        assert_eq!(bits_divisor(15), 32_767.5);
+        assert_eq!(bits_divisor(8), 255.5);
+        assert_eq!(bits_divisor(1), 1.5);
+
+        // 2. max_block_codec_floor: multi-block, constant, NaN/Inf ignored, extreme spans finite
+        let vals = [0.0, 10.0, 5.0, f64::NAN, 100.0, 100.0, -50.0, 150.0];
+        let floor = max_block_codec_floor(&vals, &[4, 2, 2], 16);
+        assert!((floor - 200.0 / 65_535.0).abs() < 1e-15);
+        assert_eq!(max_block_codec_floor(&[7.0, 7.0, 7.0], &[3], 16), 0.0);
+        let extreme_floor = max_block_codec_floor(&[-1e308, 1e308], &[2], 16);
+        assert!(extreme_floor.is_finite() && extreme_floor > 0.0);
+
+        // 3. end_to_end_max_error: interior interp, shifted vertices, duplicate t, NaNs, extremes
+        let orig_t = [0_i64, 1, 2, 2, 3, 4];
+        let orig_v = [0.0, 0.5, 1.0, 3.0, f64::NAN, 4.0];
+        let kept = [0usize, 2, 3, 5];
+        // Decoded vertex shifted at kept[1] (=orig 2) by +0.2; vertical step covers orig[2]=1, orig[3]=3
+        let decoded = [0.0, 1.2, 3.0, 4.0];
+        let e2e = end_to_end_max_error(&orig_t, &orig_v, &kept, &decoded);
+        // At index 1 (t=1): linear interp between (0, 0.0) and (2, 1.2) = 0.6 vs 0.5 -> err=0.1
+        // At index 2 (t=2): kept[1] shifted 1.0 -> 1.2 -> err=0.2; interior gap/NaN skipped.
+        assert!((e2e - 0.2).abs() < 1e-12, "e2e={e2e}");
+        let e2e_extreme =
+            end_to_end_max_error(&[0, 1, 2], &[-1e300, 0.0, 1e300], &[0, 2], &[-1e300, 1e300]);
+        assert!(e2e_extreme.is_finite());
+
+        // 4. measure_codec_max_error_overshoot: fast paths must not decode; no false positives
+        let called = Cell::new(false);
+        let panic_decode = || -> Result<Vec<f64>, FluxError> {
+            called.set(true);
+            Err(FluxError::InvalidFormat("should not decode".to_string()))
+        };
+        assert_eq!(
+            measure_codec_max_error_overshoot(
+                &[0, 1, 2],
+                &[0.0, 0.0, 10.0],
+                &[0, 2],
+                &[0.0, 10.0],
+                0.5,
+                &[2],
+                16,
+                false,
+                None,
+                true,
+                panic_decode,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            measure_codec_max_error_overshoot(
+                &[0, 1, 2],
+                &[0.0, 0.0, 10.0],
+                &[0, 2],
+                &[0.0, 10.0],
+                1.5,
+                &[2],
+                16,
+                false,
+                Some(1.0),
+                false,
+                panic_decode,
+            )
+            .unwrap(),
+            None
+        );
+        // floor = 10/65535 ~= 1.5e-4 <= slack = 0.5
+        assert_eq!(
+            measure_codec_max_error_overshoot(
+                &[0, 1, 2],
+                &[0.0, 4.9, 10.0],
+                &[0, 2],
+                &[0.0, 10.0],
+                0.5,
+                &[2],
+                16,
+                false,
+                Some(1.0),
+                true,
+                panic_decode,
+            )
+            .unwrap(),
+            None
+        );
+        assert!(!called.get(), "fast paths must not invoke decode_fn");
+
+        // Rare path where pruned_max_error + vertex_err > E, YET true end_to_end_max_error <= E:
+        // Interior sample (t=1) had error 0.99 when vertex at t=2 was 10.0, and decoded vertex
+        // moves UP to 10.05 (vertex err 0.05 -> sum 1.04 > 1.0) while interior actual error stays 0.965 <= 1.0!
+        let fp_t = [0_i64, 1, 2];
+        let fp_v = [0.0, 5.99, 10.0];
+        let fp_kept = [0usize, 2];
+        let no_fp = measure_codec_max_error_overshoot(
+            &fp_t,
+            &fp_v,
+            &fp_kept,
+            &[0.0, 10.0],
+            0.99,
+            &[2],
+            8, // floor ~ 10/255.5 ~ 0.039 > slack=0.01 -> triggers decode
+            false,
+            Some(1.0),
+            true,
+            || Ok(vec![0.0, 10.05]),
+        )
+        .unwrap();
+        assert_eq!(no_fp, None, "must not warn when true end-to-end error <= E");
+
+        // True violation returns Some(actual)
+        let tp = measure_codec_max_error_overshoot(
+            &fp_t,
+            &fp_v,
+            &fp_kept,
+            &[0.0, 10.0],
+            0.99,
+            &[2],
+            8,
+            false,
+            Some(1.0),
+            true,
+            || Ok(vec![0.0, 9.8]),
+        )
+        .unwrap();
+        assert!(tp.is_some());
+        assert!((tp.unwrap() - 1.09).abs() < 1e-12, "tp={tp:?}");
+
+        // 5. Pure-Rust pipeline::encode_group and encode_tagged report exact exceeded value
+        let n = 2000usize;
+        let ts: Vec<i64> = (0..n as i64).map(|i| 1_700_000_000 + i).collect();
+        let amp1000: Vec<f64> = (0..n).map(|i| 1000.0 * ((i as f64) / 40.0).sin()).collect();
+        let e_tight = 0.005;
+        let enc_over = encode_group(
+            &ts,
+            &amp1000,
+            TimeUnit::Seconds,
+            BlockSizing::Fixed(256),
+            &PruneOptions {
+                max_error: Some(e_tight),
+                ..Default::default()
+            },
+            &PipelineOptions::default(),
+            &EncodeOptions::default(),
+        )
+        .unwrap();
+        let dec_over = decode_group(&enc_over.group.payload).unwrap();
+        let real_err = linear_interp_max_error(
+            &ts,
+            &amp1000,
+            dec_over.times.as_deref().unwrap(),
+            &dec_over.values,
+        );
+        assert!(real_err > e_tight);
+        let reported = enc_over.diagnostics.codec_max_error_exceeded.unwrap();
+        assert!(
+            (reported - real_err).abs() < 1e-12,
+            "reported={reported} vs real={real_err}"
+        );
+
+        let enc_tag_over = encode_tagged(
+            &[(
+                "OV",
+                PruneSeriesInput::new_pruned(&amp1000, &ts).with_prune(Some(PruneOptions {
+                    max_error: Some(e_tight),
+                    ..Default::default()
+                })),
+            )],
+            TimeUnit::Seconds,
+            &TaggedOptions::default()
+                .with_block_sizing(BlockSizing::Fixed(256))
+                .with_order(SeriesOrder::Input),
+        )
+        .unwrap();
+        let diag_ov = enc_tag_over.diagnostics[0].as_ref().unwrap();
+        let reported_tag = diag_ov.codec_max_error_exceeded.unwrap();
+        assert!((reported_tag - real_err).abs() < 1e-12);
+        let dec_tag_over = decode_group(&enc_tag_over.group.payload).unwrap();
+        assert_eq!(dec_tag_over.series().unwrap().len(), 1);
     }
 }

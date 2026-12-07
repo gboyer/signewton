@@ -5,10 +5,17 @@
 
 use std::fmt;
 
+use signewton_codec::api::{
+    check_absolute_tolerance, check_noise_floor_sigma, decode_group as codec_decode_group,
+    time_block_sizes_ticks,
+};
+use signewton_codec::encoder::EncodeParams;
+use signewton_codec::format::MAX_BLOCK_LEN;
+use signewton_codec::grids::{tolerance_exponent, tolerance_step, NO_FLOOR_EXP};
+use signewton_codec::group::{self, BlockSizing as GroupBlockSizing, TaggedSeries};
 use signewton_codec::{
-    encode_blocks as codec_encode_blocks, encode_group as codec_encode_group,
-    encode_tagged as codec_encode_tagged, time_block_sizes, BlockSizing, EncodeOptions,
-    EncodedGroup, FluxError, SeriesInput, TaggedOptions, TimeUnit,
+    encode_blocks as codec_encode_blocks, encode_group as codec_encode_group, BlockSizing, Effort,
+    EncodeOptions, EncodedGroup, FluxError, Params, SeriesOrder, TaggedOptions, TimeUnit,
 };
 
 use crate::prune::{
@@ -56,14 +63,68 @@ pub fn max_block_codec_floor(values: &[f64], block_sizes: &[usize], max_bits: u8
     worst
 }
 
-/// Checks whether codec quantization pushed end-to-end error past `requested_max_error`.
+/// Computes the exact end-to-end max interpolation error between original finite samples and the
+/// piecewise-linear curve through `(orig_times[kept_indices], decoded_values)`.
+pub fn end_to_end_max_error(
+    orig_times: &[i64],
+    orig_values: &[f64],
+    kept_indices: &[usize],
+    decoded_values: &[f64],
+) -> f64 {
+    if kept_indices.is_empty() || decoded_values.is_empty() {
+        return 0.0;
+    }
+    debug_assert_eq!(kept_indices.len(), decoded_values.len());
+    let mut worst = 0.0_f64;
+
+    for (&k, &dv) in kept_indices.iter().zip(decoded_values.iter()) {
+        let ov = orig_values[k];
+        if ov.is_finite() && dv.is_finite() {
+            worst = worst.max((ov - dv).abs());
+        }
+    }
+
+    for s in 0..kept_indices.len().saturating_sub(1) {
+        let a = kept_indices[s];
+        let b = kept_indices[s + 1];
+        let va = decoded_values[s];
+        let vb = decoded_values[s + 1];
+        if !(va.is_finite() && vb.is_finite()) {
+            continue;
+        }
+        let du = (orig_times[b].wrapping_sub(orig_times[a]) as u64) as f64;
+        for j in (a + 1)..b {
+            let ov = orig_values[j];
+            if !ov.is_finite() {
+                continue;
+            }
+            if du > 0.0 {
+                let alpha = ((orig_times[j].wrapping_sub(orig_times[a]) as u64) as f64) / du;
+                let pred = va * (1.0 - alpha) + vb * alpha;
+                worst = worst.max((ov - pred).abs());
+            } else {
+                let lo = va.min(vb);
+                let hi = va.max(vb);
+                worst = worst.max(0.0_f64.max(ov - hi).max(lo - ov));
+            }
+        }
+    }
+
+    worst
+}
+
+/// Checks whether codec quantization pushed end-to-end max interpolation error past
+/// `requested_max_error`.
 ///
 /// Skips decoding completely unless the codec's precision floor (`range / bits_divisor(max_bits)`,
 /// or any `target_bits_per_sample` cap) exceeds the leftover slack `(E - pruned_max_error)`.
-/// On that rare path, decodes once via `decode_fn` and returns the measured vertex error if
-/// `pruned_max_error + vertex_err > E * (1 + 1e-12)`, else `0.0`.
+/// On that rare path, decodes once via `decode_fn`, measures true end-to-end error via
+/// [`end_to_end_max_error`], and returns `Some(actual_max_error)` iff `actual > E * (1 + 1e-12)`.
 #[allow(clippy::too_many_arguments)]
-pub fn measure_codec_vertex_overshoot<F>(
+pub fn measure_codec_max_error_overshoot<F>(
+    orig_times: &[i64],
+    orig_values: &[f64],
+    kept_indices: &[usize],
     pruned_values: &[f64],
     pruned_max_error: f64,
     block_sizes: &[usize],
@@ -72,15 +133,15 @@ pub fn measure_codec_vertex_overshoot<F>(
     requested_max_error: Option<f64>,
     pruned_max_error_met: bool,
     decode_fn: F,
-) -> Result<f64, FluxError>
+) -> Result<Option<f64>, FluxError>
 where
     F: FnOnce() -> Result<Vec<f64>, FluxError>,
 {
     let Some(e) = requested_max_error else {
-        return Ok(0.0);
+        return Ok(None);
     };
     if !pruned_max_error_met {
-        return Ok(0.0);
+        return Ok(None);
     }
     let slack = (e - pruned_max_error).max(0.0);
     let floor = if has_target_bits {
@@ -89,19 +150,14 @@ where
         max_block_codec_floor(pruned_values, block_sizes, max_bits)
     };
     if floor <= slack * (1.0 + 1e-12) {
-        return Ok(0.0);
+        return Ok(None);
     }
     let decoded = decode_fn()?;
-    let mut max_vertex_err = 0.0_f64;
-    for (&orig, &dec) in pruned_values.iter().zip(decoded.iter()) {
-        if orig.is_finite() && dec.is_finite() {
-            max_vertex_err = max_vertex_err.max((orig - dec).abs());
-        }
-    }
-    if pruned_max_error + max_vertex_err > e * (1.0 + 1e-12) {
-        Ok(max_vertex_err)
+    let actual = end_to_end_max_error(orig_times, orig_values, kept_indices, &decoded);
+    if actual > e * (1.0 + 1e-12) {
+        Ok(Some(actual))
     } else {
-        Ok(0.0)
+        Ok(None)
     }
 }
 
@@ -349,10 +405,216 @@ impl<'a> PruneSeriesInput<'a> {
     }
 }
 
+/// Per-series diagnostics from pruning inside [`encode_group`] or [`encode_tagged`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PruneDiagnostics {
+    pub kept_count: usize,
+    pub n_live: usize,
+    pub min_points: usize,
+    pub gaps: usize,
+    pub intervals: usize,
+    pub span: f64,
+    pub noise: f64,
+    pub rmse: f64,
+    pub max_error: f64,
+    pub rmse_met: bool,
+    pub max_error_met: bool,
+    pub max_points_met: bool,
+    /// Actual decoded end-to-end max interpolation error whenever codec quantization pushed it
+    /// past the requested `max_error` budget, or `None` when within budget (or unchecked).
+    pub codec_max_error_exceeded: Option<f64>,
+}
+
+/// Result of [`encode_group`], containing the compressed block group and prune diagnostics.
+#[derive(Debug, Clone)]
+pub struct EncodedPrunedGroup {
+    pub group: EncodedGroup,
+    pub diagnostics: PruneDiagnostics,
+}
+
+/// Result of [`encode_tagged`], containing the compressed block group, stored series order, and
+/// per-input-series prune diagnostics (`None` for raw pass-through entries).
+#[derive(Debug, Clone)]
+pub struct EncodedPrunedTagged {
+    pub group: EncodedGroup,
+    pub diagnostics: Vec<Option<PruneDiagnostics>>,
+    pub series_order: Vec<usize>,
+}
+
+fn validate_group_sizing(sizing: &GroupBlockSizing) -> Result<(), FluxError> {
+    match sizing {
+        GroupBlockSizing::Fixed(bl) => {
+            if *bl == 0 || *bl > MAX_BLOCK_LEN {
+                return Err(FluxError::InvalidFormat(format!(
+                    "block_len must be from 1 to {MAX_BLOCK_LEN}, got {bl}"
+                )));
+            }
+            Ok(())
+        }
+        GroupBlockSizing::Time {
+            preferred_size,
+            preferred_durations,
+            max_block_len,
+        } => {
+            if *preferred_size == 0 {
+                return Err(FluxError::InvalidFormat(
+                    "preferred_size must be a positive integer, got 0".to_string(),
+                ));
+            }
+            if *max_block_len == 0 || *max_block_len > MAX_BLOCK_LEN {
+                return Err(FluxError::InvalidFormat(format!(
+                    "max_block_len must be an integer from 1 to {MAX_BLOCK_LEN}, got {max_block_len}"
+                )));
+            }
+            if preferred_durations.is_empty() || preferred_durations.iter().any(|&d| d <= 0) {
+                return Err(FluxError::InvalidFormat(
+                    "preferred_durations must be non-empty positive integers".to_string(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn resolve_block_sizing(
+    sizing: &BlockSizing,
+    unit: TimeUnit,
+) -> Result<GroupBlockSizing, FluxError> {
+    match sizing {
+        BlockSizing::Fixed(bl) => {
+            sizing.validate()?;
+            Ok(GroupBlockSizing::Fixed(*bl))
+        }
+        BlockSizing::Time(ts) => {
+            let durs = ts.resolve_durations(unit)?;
+            Ok(GroupBlockSizing::Time {
+                preferred_size: ts.preferred_size,
+                preferred_durations: durs,
+                max_block_len: ts.max_block_len,
+            })
+        }
+    }
+}
+
+fn fixed_block_sizes(n: usize, bl: usize) -> Vec<i64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let num_blocks = n.div_ceil(bl);
+    let mut sizes = vec![bl as i64; num_blocks];
+    sizes[num_blocks - 1] = (n - (num_blocks - 1) * bl) as i64;
+    sizes
+}
+
+fn validate_raw_ticks(ticks: &[i64]) -> Result<(), FluxError> {
+    if ticks.is_empty() {
+        return Ok(());
+    }
+    if ticks[0] == i64::MIN {
+        return Err(FluxError::InvalidFormat("times contain NaT".to_string()));
+    }
+    for i in 1..ticks.len() {
+        if ticks[i] < ticks[i - 1] {
+            return Err(FluxError::InvalidFormat(format!(
+                "times decrease at index {i} ({} < {})",
+                ticks[i],
+                ticks[i - 1]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Shared implementation for [`encode_group`] and Python `prune_encode_group` using pre-resolved
+/// tick block sizing.
+pub fn encode_group_with_sizing(
+    times: &[i64],
+    values: &[f64],
+    unit: TimeUnit,
+    sizing: &GroupBlockSizing,
+    prune_opts: &PruneOptions,
+    pipeline_opts: &PipelineOptions,
+    encode_opts: &EncodeOptions<'_>,
+) -> Result<EncodedPrunedGroup, PipelineError> {
+    encode_opts.params.validate()?;
+    if encode_opts.params.time_error != 0.0 {
+        return Err(PipelineError::Codec(FluxError::InvalidFormat(
+            "time_error must be 0 when pruning".to_string(),
+        )));
+    }
+    validate_group_sizing(sizing)?;
+    let (pruned, tol) = prune_indices_for_codec(times, values, prune_opts, pipeline_opts)?;
+    let kept_times: Vec<i64> = pruned.indices.iter().map(|&idx| times[idx]).collect();
+
+    let mut codec_opts = encode_opts.clone();
+    codec_opts.params.noise_floor_sigma = 0.0;
+    codec_opts.times = Some((&kept_times, unit));
+    codec_opts.absolute_tolerance = tol;
+
+    let (enc, block_sizes_usize): (EncodedGroup, Vec<usize>) = match sizing {
+        GroupBlockSizing::Fixed(block_len) => {
+            let enc = codec_encode_group(&pruned.values, *block_len, &codec_opts)?;
+            let sizes_i64 = fixed_block_sizes(kept_times.len(), *block_len);
+            (enc, sizes_i64.iter().map(|&s| s as usize).collect())
+        }
+        GroupBlockSizing::Time {
+            preferred_size,
+            preferred_durations,
+            max_block_len,
+        } => {
+            let sizes_i64 = time_block_sizes_ticks(
+                &kept_times,
+                *preferred_size,
+                preferred_durations,
+                *max_block_len,
+            )?;
+            let sizes_usize: Vec<usize> = sizes_i64.iter().map(|&s| s as usize).collect();
+            let enc = codec_encode_blocks(&pruned.values, &sizes_usize, &codec_opts)?;
+            (enc, sizes_usize)
+        }
+    };
+
+    let exceeded = measure_codec_max_error_overshoot(
+        times,
+        values,
+        &pruned.indices,
+        &pruned.values,
+        pruned.max_error,
+        &block_sizes_usize,
+        codec_opts.params.max_quantize_bits,
+        codec_opts.params.target_bits_per_sample.is_some(),
+        prune_opts.max_error,
+        pruned.max_error_met,
+        || codec_decode_group(&enc.payload).map(|d| d.values),
+    )?;
+
+    let diagnostics = PruneDiagnostics {
+        kept_count: pruned.indices.len(),
+        n_live: pruned.n_live,
+        min_points: pruned.min_points,
+        gaps: pruned.gaps,
+        intervals: pruned.intervals,
+        span: pruned.span,
+        noise: pruned.noise,
+        rmse: pruned.rmse,
+        max_error: pruned.max_error,
+        rmse_met: pruned.rmse_met,
+        max_error_met: pruned.max_error_met,
+        max_points_met: pruned.max_points_met,
+        codec_max_error_exceeded: exceeded,
+    };
+    Ok(EncodedPrunedGroup {
+        group: enc,
+        diagnostics,
+    })
+}
+
 /// Prunes `(times, values)` and encodes the kept points into a compressed block group.
 ///
-/// Always disables the codec's noise floor (`noise_floor_sigma = 0.0`) so codec quantization does
-/// not coarsen pruned curves past their error budget.
+/// Disables the codec's noise floor (`noise_floor_sigma = 0.0`), splits `max_error` 90/10 when
+/// applicable, and populates `diagnostics.codec_max_error_exceeded` if the codec's precision floor
+/// (`block_range / bits_divisor(max_quantize_bits)`) pushes end-to-end max interpolation error past
+/// `max_error`.
 pub fn encode_group(
     times: &[i64],
     values: &[f64],
@@ -361,42 +623,300 @@ pub fn encode_group(
     prune_opts: &PruneOptions,
     pipeline_opts: &PipelineOptions,
     encode_opts: &EncodeOptions<'_>,
-) -> Result<EncodedGroup, PipelineError> {
-    encode_opts.params.validate()?;
-    if encode_opts.params.time_error != 0.0 {
-        return Err(PipelineError::Codec(FluxError::InvalidFormat(
-            "time_error must be 0 when pruning".to_string(),
-        )));
-    }
-    block_sizing.validate()?;
-    let (pruned, tol) = prune_for_codec(times, values, prune_opts, pipeline_opts)?;
-
-    let mut codec_opts = encode_opts.clone();
-    codec_opts.params.noise_floor_sigma = 0.0;
-    codec_opts.times = Some((&pruned.times, unit));
-    codec_opts.absolute_tolerance = tol;
-
-    match block_sizing {
-        BlockSizing::Fixed(block_len) => {
-            Ok(codec_encode_group(&pruned.values, block_len, &codec_opts)?)
-        }
-        BlockSizing::Time(ref ts) => {
-            let sizes = time_block_sizes(&pruned.times, unit, ts)?;
-            Ok(codec_encode_blocks(&pruned.values, &sizes, &codec_opts)?)
-        }
-    }
+) -> Result<EncodedPrunedGroup, PipelineError> {
+    let sizing = resolve_block_sizing(&block_sizing, unit)?;
+    encode_group_with_sizing(
+        times,
+        values,
+        unit,
+        &sizing,
+        prune_opts,
+        pipeline_opts,
+        encode_opts,
+    )
 }
 
 enum PreparedEntry<'a> {
     Pruned {
         tag: &'a str,
-        pruned: Pruned,
-        tolerance: f64,
+        orig_times: &'a [i64],
+        orig_values: &'a [f64],
+        kept_indices: Vec<usize>,
+        values: Vec<f64>,
+        ticks: Vec<i64>,
+        block_sizes: Vec<i64>,
+        tol: (i16, f64),
+        requested_max_error: Option<f64>,
     },
     Raw {
         tag: &'a str,
-        input: &'a PruneSeriesInput<'a>,
+        values: &'a [f64],
+        ticks: &'a [i64],
+        block_sizes: Vec<i64>,
+        tol: (i16, f64),
+        noise_factor: Option<f64>,
     },
+}
+
+/// Shared implementation for [`encode_tagged`] and Python `prune_encode_tagged` using pre-resolved
+/// tick block sizing and pre-validated codec settings.
+pub fn encode_tagged_with_sizing(
+    series: &[(&str, PruneSeriesInput<'_>)],
+    unit: TimeUnit,
+    sizing: &GroupBlockSizing,
+    params: &Params,
+    effort: Effort,
+    order: SeriesOrder,
+) -> Result<EncodedPrunedTagged, PipelineError> {
+    params.validate()?;
+    validate_group_sizing(sizing)?;
+    if params.time_error != 0.0 && series.iter().any(|(_, item)| item.prune.is_some()) {
+        return Err(PipelineError::Codec(FluxError::InvalidFormat(
+            "time_error must be 0 when pruning".to_string(),
+        )));
+    }
+
+    let policy = effort.policy();
+    let base_params = EncodeParams {
+        min_bits: params.min_quantize_bits,
+        max_bits: params.max_quantize_bits,
+        orders_mask: params.diff_orders.mask(),
+        noise_factor: params.noise_floor_sigma,
+        target_bits: params.target_bits_per_sample.unwrap_or(0.0),
+        grids: params.grids.to_code(),
+        tolerance_exp: NO_FLOOR_EXP,
+        tol_step: 0.0,
+    };
+
+    let n_series = series.len();
+    let mut prepared = Vec::with_capacity(n_series);
+    let mut diagnostics: Vec<Option<PruneDiagnostics>> = Vec::with_capacity(n_series);
+
+    for &(tag, ref item) in series {
+        if let Some(prune_opts) = item.prune {
+            if item.block_sizes.is_some() {
+                return Err(PipelineError::Codec(FluxError::InvalidFormat(format!(
+                    "series {tag:?}: block_sizes cannot be set when prune is enabled"
+                ))));
+            }
+            let (pruned, tol) =
+                prune_indices_for_codec(item.times, item.values, &prune_opts, &item.pipeline)?;
+            let kept_times: Vec<i64> = pruned.indices.iter().map(|&idx| item.times[idx]).collect();
+            let block_sizes = match sizing {
+                GroupBlockSizing::Fixed(bl) => fixed_block_sizes(kept_times.len(), *bl),
+                GroupBlockSizing::Time {
+                    preferred_size,
+                    preferred_durations,
+                    max_block_len,
+                } => time_block_sizes_ticks(
+                    &kept_times,
+                    *preferred_size,
+                    preferred_durations,
+                    *max_block_len,
+                )?,
+            };
+            diagnostics.push(Some(PruneDiagnostics {
+                kept_count: pruned.indices.len(),
+                n_live: pruned.n_live,
+                min_points: pruned.min_points,
+                gaps: pruned.gaps,
+                intervals: pruned.intervals,
+                span: pruned.span,
+                noise: pruned.noise,
+                rmse: pruned.rmse,
+                max_error: pruned.max_error,
+                rmse_met: pruned.rmse_met,
+                max_error_met: pruned.max_error_met,
+                max_points_met: pruned.max_points_met,
+                codec_max_error_exceeded: None,
+            }));
+            prepared.push(PreparedEntry::Pruned {
+                tag,
+                orig_times: item.times,
+                orig_values: item.values,
+                kept_indices: pruned.indices,
+                values: pruned.values,
+                ticks: kept_times,
+                block_sizes,
+                tol: (tolerance_exponent(tol), tolerance_step(tol)),
+                requested_max_error: prune_opts.max_error,
+            });
+        } else {
+            let tol = check_absolute_tolerance(item.absolute_tolerance)?;
+            let nf = item
+                .noise_floor_sigma
+                .map(check_noise_floor_sigma)
+                .transpose()?;
+            if item.times.len() != item.values.len() {
+                return Err(PipelineError::Codec(FluxError::InvalidFormat(format!(
+                    "series {tag:?}: {} times for {} samples",
+                    item.times.len(),
+                    item.values.len()
+                ))));
+            }
+            let block_sizes = match item.block_sizes {
+                Some(explicit) => {
+                    let mut out = Vec::with_capacity(explicit.len());
+                    let mut sum = 0usize;
+                    for &sz in explicit {
+                        if sz > MAX_BLOCK_LEN {
+                            return Err(PipelineError::Codec(FluxError::InvalidFormat(format!(
+                                "series {tag:?}: block sizes must be from 0 to {MAX_BLOCK_LEN}, got {sz}"
+                            ))));
+                        }
+                        sum = sum.checked_add(sz).ok_or_else(|| {
+                            PipelineError::Codec(FluxError::InvalidFormat(format!(
+                                "series {tag:?}: block_sizes sum overflows"
+                            )))
+                        })?;
+                        out.push(sz as i64);
+                    }
+                    if sum != item.values.len() {
+                        return Err(PipelineError::Codec(FluxError::InvalidFormat(format!(
+                            "series {tag:?}: block_sizes don't add up to its samples"
+                        ))));
+                    }
+                    out
+                }
+                None => {
+                    validate_raw_ticks(item.times)?;
+                    match sizing {
+                        GroupBlockSizing::Fixed(bl) => fixed_block_sizes(item.times.len(), *bl),
+                        GroupBlockSizing::Time {
+                            preferred_size,
+                            preferred_durations,
+                            max_block_len,
+                        } => time_block_sizes_ticks(
+                            item.times,
+                            *preferred_size,
+                            preferred_durations,
+                            *max_block_len,
+                        )?,
+                    }
+                }
+            };
+            diagnostics.push(None);
+            prepared.push(PreparedEntry::Raw {
+                tag,
+                values: item.values,
+                ticks: item.times,
+                block_sizes,
+                tol: (tolerance_exponent(tol), tolerance_step(tol)),
+                noise_factor: nf,
+            });
+        }
+    }
+
+    let tagged: Vec<TaggedSeries<'_>> = prepared
+        .iter()
+        .map(|entry| match entry {
+            PreparedEntry::Pruned {
+                tag,
+                values,
+                ticks,
+                block_sizes,
+                tol,
+                ..
+            } => TaggedSeries {
+                tag,
+                samples: values,
+                block_sizes,
+                ticks: Some(ticks),
+                tolerance: Some(*tol),
+                noise_factor: Some(0.0),
+            },
+            PreparedEntry::Raw {
+                tag,
+                values,
+                ticks,
+                block_sizes,
+                tol,
+                noise_factor,
+            } => TaggedSeries {
+                tag,
+                samples: values,
+                block_sizes,
+                ticks: Some(ticks),
+                tolerance: Some(*tol),
+                noise_factor: *noise_factor,
+            },
+        })
+        .collect();
+
+    let enc = group::encode_tagged_group(
+        &tagged,
+        unit.to_code(),
+        params.time_error,
+        &base_params,
+        policy.layout,
+        policy.flush,
+        policy.zstd_levels,
+        order,
+    )?;
+
+    // Rare-path check: if any pruned series has a codec floor exceeding its leftover slack,
+    // lazily decode the group once and record true end-to-end max error when it exceeds `E`.
+    let mut decoded_cache: Option<(signewton_codec::DecodedGroup, Vec<(usize, usize)>)> = None;
+    let has_target_bits = params.target_bits_per_sample.is_some();
+    for (i, entry) in prepared.iter().enumerate() {
+        let PreparedEntry::Pruned {
+            orig_times,
+            orig_values,
+            kept_indices,
+            values,
+            block_sizes,
+            requested_max_error,
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let Some(diag) = diagnostics[i].as_mut() else {
+            continue;
+        };
+        let sizes_usize: Vec<usize> = block_sizes.iter().map(|&s| s as usize).collect();
+        let exceeded = measure_codec_max_error_overshoot(
+            orig_times,
+            orig_values,
+            kept_indices,
+            values,
+            diag.max_error,
+            &sizes_usize,
+            params.max_quantize_bits,
+            has_target_bits,
+            *requested_max_error,
+            diag.max_error_met,
+            || {
+                if decoded_cache.is_none() {
+                    let dec = codec_decode_group(&enc.group.payload)?;
+                    let mut ranges = vec![(0usize, 0usize); n_series];
+                    let counts = enc.group.series_block_counts.as_deref().unwrap_or(&[]);
+                    let mut b_pos = 0usize;
+                    let mut s_pos = 0usize;
+                    for (&in_idx, &b_cnt) in enc.series_order.iter().zip(counts.iter()) {
+                        let n_samp: usize = dec.block_sizes[b_pos..b_pos + b_cnt]
+                            .iter()
+                            .map(|&v| v as usize)
+                            .sum();
+                        ranges[in_idx] = (s_pos, s_pos + n_samp);
+                        b_pos += b_cnt;
+                        s_pos += n_samp;
+                    }
+                    decoded_cache = Some((dec, ranges));
+                }
+                let (ref dec, ref ranges) = decoded_cache.as_ref().unwrap();
+                let (s0, s1) = ranges[i];
+                Ok(dec.values[s0..s1].to_vec())
+            },
+        )?;
+        diag.codec_max_error_exceeded = exceeded;
+    }
+
+    Ok(EncodedPrunedTagged {
+        group: enc.group,
+        diagnostics,
+        series_order: enc.series_order,
+    })
 }
 
 /// Prunes (where `prune: Some`) and encodes multiple tagged series into a single compressed block
@@ -405,63 +925,7 @@ pub fn encode_tagged(
     series: &[(&str, PruneSeriesInput<'_>)],
     unit: TimeUnit,
     opts: &TaggedOptions,
-) -> Result<EncodedGroup, PipelineError> {
-    opts.params.validate()?;
-    opts.block_sizing.validate()?;
-    if opts.params.time_error != 0.0 && series.iter().any(|(_, item)| item.prune.is_some()) {
-        return Err(PipelineError::Codec(FluxError::InvalidFormat(
-            "time_error must be 0 when pruning".to_string(),
-        )));
-    }
-
-    let mut prepared = Vec::with_capacity(series.len());
-    for &(tag, ref item) in series {
-        if let Some(prune_opts) = item.prune {
-            if item.block_sizes.is_some() {
-                return Err(PipelineError::Codec(FluxError::InvalidFormat(format!(
-                    "series {tag:?}: block_sizes cannot be set when prune is enabled"
-                ))));
-            }
-            let (pruned, tolerance) =
-                prune_for_codec(item.times, item.values, &prune_opts, &item.pipeline)?;
-            prepared.push(PreparedEntry::Pruned {
-                tag,
-                pruned,
-                tolerance,
-            });
-        } else {
-            prepared.push(PreparedEntry::Raw { tag, input: item });
-        }
-    }
-
-    let mut codec_series: Vec<(&str, SeriesInput<'_>)> = Vec::with_capacity(prepared.len());
-    for entry in &prepared {
-        match entry {
-            PreparedEntry::Pruned {
-                tag,
-                pruned,
-                tolerance,
-            } => {
-                codec_series.push((
-                    *tag,
-                    SeriesInput::new(&pruned.values, &pruned.times)
-                        .with_tolerance(*tolerance)
-                        .with_noise_floor_sigma(0.0),
-                ));
-            }
-            PreparedEntry::Raw { tag, input } => {
-                let mut si = SeriesInput::new(input.values, input.times)
-                    .with_tolerance(input.absolute_tolerance);
-                if let Some(bs) = input.block_sizes {
-                    si = si.with_block_sizes(bs);
-                }
-                if let Some(nf) = input.noise_floor_sigma {
-                    si = si.with_noise_floor_sigma(nf);
-                }
-                codec_series.push((*tag, si));
-            }
-        }
-    }
-
-    Ok(codec_encode_tagged(&codec_series, unit, opts)?)
+) -> Result<EncodedPrunedTagged, PipelineError> {
+    let sizing = resolve_block_sizing(&opts.block_sizing, unit)?;
+    encode_tagged_with_sizing(series, unit, &sizing, &opts.params, opts.effort, opts.order)
 }

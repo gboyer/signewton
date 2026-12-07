@@ -119,8 +119,9 @@ def test_encode_group_options_time_units_and_bounds():
     assert dec_fixed.times is not None and dec_fixed.times.dtype == t_ns.dtype
     assert len(dec_fixed.values) < n
     p_ref = signewton.prune.prune(t_ns, x)
+    floor = _max_block_floor(dec_fixed.values, dec_fixed.block_sizes, 16)
     assert _interp_max_error(t_ns, x, dec_fixed.times, dec_fixed.values) <= (
-        p_ref.max_error + p_ref.codec_tolerance() + 0.01
+        p_ref.max_error + max(p_ref.codec_tolerance(), floor) + 1e-12
     )
 
     # Default TimeBlockSizing
@@ -275,9 +276,10 @@ def test_exact_decimal_grid_does_not_false_warn_on_tight_max_error():
     assert any("below the noise" in str(w.message) for w in caught)
 
 
-@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("seed", [0, 1, 121, 188])
 def test_zero_fraction_obeys_pruned_plus_codec_floor_bound(seed: int):
-    """With max_error_codec_fraction=0.0, total error is bounded by E + block_range/65535."""
+    """With max_error_codec_fraction=0.0, total error is bounded by E + block_range/65535
+    and warns if and only if true end-to-end max_error exceeds E."""
     rng = np.random.default_rng(seed)
     n = 400
     t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
@@ -294,8 +296,41 @@ def test_zero_fraction_obeys_pruned_plus_codec_floor_bound(seed: int):
     floor = _max_block_floor(dec.values, dec.block_sizes, 16)
     err = _interp_max_error(t, noisy, dec.times, dec.values)
     assert err <= bound + floor + 1e-12
-    if err > bound * (1.0 + 1e-12):
-        assert any("codec precision floor" in str(w.message) for w in caught)
+    warned = any("codec precision floor" in str(w.message) for w in caught)
+    exceeded = err > bound * (1.0 + 1e-12)
+    assert warned == exceeded
+    if seed in (121, 188):
+        assert exceeded
+        assert warned
+
+
+def test_codec_floor_warning_has_no_false_positives_or_negatives():
+    """Across 200 seeds with max_error_codec_fraction=0.0, the warning fires iff end-to-end err > E."""
+    n = 400
+    t = (T0 + np.arange(n) * NS).view("datetime64[ns]")
+    bound = 1.5
+    exceeded_count = 0
+    for seed in range(200):
+        rng = np.random.default_rng(seed)
+        noisy = 10.0 * np.sin(np.arange(n) / 15.0) + rng.normal(0.0, 0.8, n)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            enc = signewton.prune.encode_group(
+                t, noisy, max_error=bound, max_error_codec_fraction=0.0
+            )
+        dec = signewton.codec.decode_group(enc.payload)
+        assert dec.times is not None
+        floor = _max_block_floor(dec.values, dec.block_sizes, 16)
+        err = _interp_max_error(t, noisy, dec.times, dec.values)
+        assert err <= bound + floor + 1e-12
+        exceeded = err > bound * (1.0 + 1e-12)
+        warned = any("codec precision floor" in str(w.message) for w in caught)
+        assert warned == exceeded, (
+            f"seed={seed}: warned={warned}, err={err}, bound={bound}"
+        )
+        if exceeded:
+            exceeded_count += 1
+    assert exceeded_count > 0
 
 
 def test_mixed_encode_tagged_and_orders():
@@ -416,12 +451,14 @@ def test_include_regular_intervals_exactness_and_refit():
     )
 
 
-def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it():
-    rng = np.random.default_rng(515)
+@pytest.mark.parametrize("seed", [515, 123])
+def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it(seed: int):
+    rng = np.random.default_rng(seed)
     t = (T0 + np.arange(400) * NS).view("datetime64[ns]")
     noisy = 10.0 * np.sin(np.arange(400) / 15.0) + rng.normal(0.0, 0.8, 400)
 
-    with pytest.warns(UserWarning, match="below the noise"):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         enc_mix = signewton.prune.encode_tagged(
             {
                 "PRUNED": signewton.prune.PruneSeriesInput(
@@ -433,14 +470,19 @@ def test_mixed_raw_inherits_noise_floor_while_pruned_disables_it():
             block_sizing=400,
             order="input",
         )
+    assert any("below the noise" in str(w.message) for w in caught)
     split_mix = signewton.codec.decode_group(enc_mix.payload).series()
-    assert split_mix["PRUNED"].times is not None
-    assert (
-        _interp_max_error(
-            t, noisy, split_mix["PRUNED"].times, split_mix["PRUNED"].values
-        )
-        <= 0.25 + 1e-12
-    )
+    pruned_part = split_mix["PRUNED"]
+    assert pruned_part.times is not None
+    floor = _max_block_floor(pruned_part.values, pruned_part.block_sizes, 16)
+    err = _interp_max_error(t, noisy, pruned_part.times, pruned_part.values)
+    assert err <= 0.25 + floor + 1e-12
+    warned_floor = any("codec precision floor" in str(w.message) for w in caught)
+    exceeded = err > 0.25 * (1.0 + 1e-12)
+    assert warned_floor == exceeded
+    if seed == 123:
+        assert exceeded
+        assert warned_floor
     alone_raw = signewton.codec.decode_group(
         signewton.codec.encode_blocks(
             noisy, [400], signewton.codec.Params(noise_floor_sigma=1.0), times=t
