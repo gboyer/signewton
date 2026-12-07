@@ -480,17 +480,19 @@ sensitive to jitter, and a jittered clock's slope must cancel.
   archives of [sdt.html](https://gboyer.github.io/signewton/report/sdt.html) the plain estimate put
   σ at 4× the sensor's. One that kept nearly every scan is the sensor's raw samples. The rule is
   all or nothing: an unanticipated spread of intervals gets no floor rather than a wrong one.
-  - The noise estimator's cadence check computes the exact $O(N)$ median interval via
-    `select_nth_unstable` in its scratch buffer (while time-rounding in `time_rounding.rs` keeps
-    its 15-sample `detect_scan_interval`). Two cadence branches are accepted:
-    - **Mostly regular**: at least 90% of intervals lie strictly in `(scan / 2, scan + (scan + 1) / 2)`
-      (tolerating up to ~10% dropped scans, gaps, or near-duplicate times); valid triplets require
-      both adjacent intervals inside `(lower, upper)`.
-    - **Symmetric clock jitter**: at least 60% of intervals in `(lower, upper)`, tail asymmetry
-      `|R - L| < 0.08`, right tail `R < 0.22`, and far-right tail (`dt >= 2.5 * scan`) `< 1.5%`,
-      accepting symmetric Gaussian/uniform clock jitter up to ~50% while still rejecting SDT/deadband
-      archives, dropped-scan mixes, and Poisson/exponential arrivals; valid triplets require
-      `0 < dt < 2.5 * scan`.
+  - The scan interval is the median of 15 evenly spaced intervals (`detect_scan_interval`). Where
+    90% of the intervals are one scan, so is that median, wherever the gaps and two-scan intervals
+    fall. A mean would sit between one and two scans: the mean of the two lowest occupied octaves
+    passed exact 1×/2× mixes that kept 40–60% of scans. Where the samples miss the cadence (gaps
+    aligned with their stride), the window misses too and the block gets no floor.
+  - ±50% separates one scan from a skipped one (2×). Measured on blocks that kept every scan:
+    jittered times up to ±20% uniform, sd 15% Gaussian or a 10% mean receive delay keep the floor
+    on every block. At the edges (±30%, sd 20%, a 20% delay) a block whose 15-sample median lands
+    off center loses it; beyond (±40%, sd 25%, a 30% delay) every block does.
+  - Up to 10% of intervals off the cadence keep the floor: gaps (an outage is one interval),
+    dropped scans, near-duplicate times. Anything sparser gets none: SDT or deadband archives
+    that kept up to about 87% of scans, scans dropped at random or every 8th, events
+    (exponential intervals) and mixes of one- and two-scan intervals.
   - Irregular whiteness gating uses the exact per-pair theoretical lag-1 autocorrelation
     $c_i = \frac{-(a_i + b_i) c_i' - a_i (b_i + c_i')}{N_i N_{i+1}}$ (two-sided: `rho_share > 0.90`
     and `< 1.08 + 2 / sqrt(valid_pairs1)`), exact per-pair lag-2 autocorrelation

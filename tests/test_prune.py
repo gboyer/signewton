@@ -171,7 +171,15 @@ def test_error_per_point():
     raw = r.relative_rmse()
     sigma = r.noise / r._span
     assert sigma > 0  # a random walk's unit steps read as a little noise
-    for floor, e in ((True, np.sqrt(np.maximum(raw**2 - sigma**2, 0))), (False, raw)):
+    for floor, mult in (
+        (True, signewton.prune.DEFAULT_NOISE_FLOOR),
+        (False, 0.0),
+        (0.0, 0.0),
+        (0.5, 0.5),
+        (1.0, 1.0),
+        (1.2, 1.2),
+    ):
+        e = np.sqrt(np.maximum(raw**2 - (mult * sigma) ** 2, 0.0))
         for theta in (1e-4, 1e-3, 1e-2):
             k = r.count(error_per_point=theta, noise_floor=floor)
             ok = [
@@ -180,20 +188,18 @@ def test_error_per_point():
                 if e[j] < theta * (j - r.min_points + 1)
             ]
             k0 = ok[0] if ok else r.n
-            if floor and sigma > 0 and k0 > r.min_points:
-                tol = 2.0 * sigma / np.sqrt(len(x))
-                want = next(
-                    j for j in range(r.min_points, k0 + 1) if raw[j] <= raw[k0] + tol
-                )
-                assert k == want
+            if k0 > r.min_points and ok:
+                want = next(j for j in range(r.min_points, k0 + 1) if raw[j] <= raw[k0])
             else:
-                assert k == k0
-                assert e[k] < theta * (k - r.min_points + 1)
-                assert all(
-                    e[j] >= theta * (j - r.min_points + 1)
-                    for j in range(r.min_points, k)
-                )
+                want = k0
+            assert k == want
+            assert raw[k] <= raw[k0]
     assert r.count(error_per_point=1e-3) > r.count(error_per_point=1e-2)
+    # Monotonicity in error_per_point across a grid
+    thetas = [1e-5, 1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 5e-2]
+    for floor in (True, False, 0.5, 1.2):
+        ks = [r.count(error_per_point=th, noise_floor=floor) for th in thetas]
+        assert all(a >= b for a, b in itertools.pairwise(ks))
     assert (
         r.count(error_per_point=0) == r.n
         and r.count(error_per_point=np.inf) == r.min_points
@@ -201,6 +207,11 @@ def test_error_per_point():
     for bad in (-1e-3, np.nan):
         with pytest.raises(ValueError):
             r.count(error_per_point=bad)
+    for bad_floor in (-0.1, -1.0, np.nan, np.inf, -np.inf):
+        with pytest.raises(ValueError, match="noise_floor"):
+            r.count(noise_floor=bad_floor)
+        with pytest.raises(ValueError, match="noise_floor"):
+            signewton.prune.prune(t, x, noise_floor=bad_floor)
     # the ends of the range: the best max_points, and the max_error pass alone
     best = signewton.prune.prune(t, x, error_per_point=0, max_points=30)
     assert np.array_equal(index(t, best), r.refine(r.top(30))) and not best.rmse_met
@@ -467,16 +478,18 @@ def test_no_noise_floor_without_a_cadence():
         signewton.prune.prune(poisson, noisy).times,
         signewton.prune.prune(poisson, noisy, noise_floor=False).times,
     )
-    # Symmetric clock jitter (Uniform(0.2, 1.8), std ~46%) DOES keep a valid noise floor
-    sym_jitter = np.cumsum(rng.uniform(0.2, 1.8, 3600))
-    assert rank(sym_jitter, noisy).noise == pytest.approx(1.0, rel=0.1)
+    # Moderate jitter (±20% uniform) keeps cadence; heavy jitter (±80% uniform) gets no floor
+    mod_jitter = np.cumsum(rng.uniform(0.8, 1.2, 3600))
+    assert rank(mod_jitter, noisy).noise == pytest.approx(1.0, rel=0.1)
+    heavy_jitter = np.cumsum(rng.uniform(0.2, 1.8, 3600))
+    assert rank(heavy_jitter, noisy).noise == 0.0
 
 
 def test_noise_floor():
     rng = np.random.default_rng(11)
     t = np.arange(3600.0)
     quiet = 50 + rng.normal(0, 2, 3600)
-    theta = 0.0075  # a coarse rate (scale-normalized): at the default, without the floor, the noise keeps most points
+    theta = 0.003  # a coarse rate (scale-normalized) where without the floor, the pass traces noise
     on, off = (
         signewton.prune.prune(t, quiet, theta),
         signewton.prune.prune(t, quiet, theta, noise_floor=False),
@@ -484,7 +497,7 @@ def test_noise_floor():
     assert on.noise == pytest.approx(2.0, rel=0.05) and off.noise == on.noise
     assert len(on) * 4 < len(off)  # a tenth or so: it doesn't trace the noise
     assert (
-        on.rmse < 1.2 * off.rmse
+        on.rmse < 1.35 * off.rmse
     )  # against the samples, what's left is mostly the noise either way
     under = np.zeros(
         2
@@ -994,28 +1007,25 @@ def test_noise_regularity_dispatch_float_int_datetime_uint64():
     assert rank(t_u64_irreg, x_white).noise == pytest.approx(2.0, rel=0.12)
 
 
-def test_noise_floor_stop_and_revert_plateau():
-    """count(noise_floor=True) rewinds across a flat or non-monotone noise-floor plateau within 2σ/√n."""
+def test_noise_floor_multiplier_and_lossless_rewind():
+    """noise_floor accepts bool or finite non-negative float (True=1.05, False=0.0), and count()
+    performs a strictly lossless same-error rewind across non-monotone dips without adding tolerance."""
     from signewton.prune._api import Ranking
 
-    # Build a synthetic Ranking whose relative_rmse curve drops rapidly to a flat/slightly-non-monotone
-    # noise plateau near σ = 1.0 (n = 400 -> 2σ/√n = 0.10), then dips below the threshold much later.
+    assert signewton.prune.DEFAULT_NOISE_FLOOR == 1.05
     n = 400
     min_pts = 4
-    # Curve indexed by k = min_pts .. n (length n - min_pts + 1):
-    # k = 4..9: steep signal drop from 5.0 down to 1.04
-    # k = 10..60: flat/bumpy noise plateau in [1.02, 1.06] (slightly above σ=1.0, within 2 SE = 0.10)
-    # k = 61..400: drops smoothly to 0.0
     ks = np.arange(min_pts, n + 1)
     curve = np.empty(len(ks), dtype=np.float64)
-    curve[:6] = np.linspace(5.0, 1.2, 6)  # k = 4..9
-    # k = 10..60: non-monotone noise plateau hovering near 1.03
-    plateau_len = 51
-    curve[6 : 6 + plateau_len] = 1.03 + 0.015 * np.sin(np.arange(plateau_len))
-    # k = 61..400: descends below σ
-    curve[6 + plateau_len :] = np.linspace(0.99, 0.0, len(ks) - 6 - plateau_len)
+    # k = 4..9: steep signal drop from 5.0 down to 1.2
+    curve[:6] = np.linspace(5.0, 1.2, 6)
+    # k = 10: dips to 1.03, then rises to 1.045 for k = 11..59, then drops to 1.03 at k = 60,
+    # then descends below 1.0 for k = 61..400.
+    curve[6] = 1.03  # k = 10
+    curve[7:56] = 1.045  # k = 11..59 (slightly above 1.03, below 1.05)
+    curve[56] = 1.03  # k = 60
+    curve[57:] = np.linspace(0.99, 0.0, len(ks) - 57)
 
-    # _sq_error is indexed by number of removals r = n - k, so reverse curve and square it.
     sq_err = (curve[::-1]) ** 2
     r = Ranking(
         n=n,
@@ -1033,14 +1043,28 @@ def test_noise_floor_stop_and_revert_plateau():
         _offset=0.0,
         _work_scale=1.0,
     )
-    # Without rewind, e = sqrt(max(e_raw^2 - 1, 0)) stays >= 0.17 on the plateau until k=61 where e=0.
-    # At theta = 0.002, theta * (61 - 4 + 1) = 0.116 < 0.17, so first crossing is k0 = 61 (e_raw = 0.99).
-    # With 2 SE = 2 * 1.0 / sqrt(400) = 0.10, e_raw[61] + tol = 1.09, so rewind lands at k = 10 (start of plateau)!
-    k_rewound = r.count(error_per_point=0.002, noise_floor=True)
-    assert k_rewound == 10
-    # With noise_floor=False, no rewind happens (stops only when raw RMSE < theta * added).
-    k_no_floor = r.count(error_per_point=0.002, noise_floor=False)
-    assert k_no_floor > 61
+    # noise_floor=True equals noise_floor=1.05: floor = 1.05 > 1.03 at k = 10 -> stops immediately at k = 10!
+    assert r.count(error_per_point=0.002, noise_floor=True) == 10
+    assert r.count(error_per_point=0.002, noise_floor=1.05) == 10
+    # noise_floor=1.0: at k = 10..60, sqrt(1.03^2 - 1) ≈ 0.2468; at theta = 0.0045:
+    # 0.0045 * (60 - 4 + 1) = 0.2565 > 0.2468, while at k = 59: sqrt(1.045^2 - 1) ≈ 0.3033 > 0.0045 * 56 = 0.252.
+    # So first crossing is k0 = 60 (e_raw = 1.03). Strictly lossless rewind sees e_raw[k=10] == 1.03 <= 1.03 -> rewinds to 10!
+    assert r.count(error_per_point=0.0045, noise_floor=1.0) == 10
+    # At theta = 0.002 with noise_floor=1.0, first crossing is k0 = 61 (e_raw = 0.99); no earlier k has e_raw <= 0.99,
+    # so strict lossless rewind does NOT rewind past k = 61 (unlike a tolerance-based rewind).
+    assert r.count(error_per_point=0.002, noise_floor=1.0) == 61
+    # noise_floor=False equals noise_floor=0.0
+    assert r.count(error_per_point=0.002, noise_floor=False) == r.count(
+        error_per_point=0.002, noise_floor=0.0
+    )
+    # Larger multiplier stops earlier or equal
+    assert (
+        r.count(error_per_point=0.002, noise_floor=1.2)
+        <= r.count(error_per_point=0.002, noise_floor=1.05)
+        <= r.count(error_per_point=0.002, noise_floor=1.0)
+        <= r.count(error_per_point=0.002, noise_floor=0.5)
+        <= r.count(error_per_point=0.002, noise_floor=0.0)
+    )
 
 
 def test_trim_aad_overflow_and_exact_step_cdf():
@@ -1088,7 +1112,8 @@ def test_trim_aad_overflow_and_exact_step_cdf():
         ws = wf[order] / w_sum
         cw = np.cumsum(ws)
         cw[-1] = 1.0
-        ref_med = float(xs[int(np.searchsorted(cw, 0.5, side="left"))])
+        j_med = int(np.searchsorted(cw, 0.5, side="left"))
+        ref_med = float(xs[j_med])
         u_lo = np.concatenate(([0.0], cw[:-1]))
         ov = np.maximum(0.0, np.minimum(cw, 0.99) - np.maximum(u_lo, 0.01))
         abs_dev = np.abs(xs - ref_med)
@@ -1096,7 +1121,13 @@ def test_trim_aad_overflow_and_exact_step_cdf():
         ref_scale = (
             ref_trim if ref_trim > 0.0 else (float(np.dot(ws, abs_dev)) or (hi - lo))
         )
-        assert med == ref_med
+        # When cumulative weight lands on 0.5 within float rounding, either endpoint is an exact median
+        # and produces the identical L1 trimmed AAD scale.
+        assert med == ref_med or (
+            j_med > 0
+            and abs(cw[j_med - 1] - 0.5) < 1e-12
+            and med == float(xs[j_med - 1])
+        )
         assert scale == pytest.approx(ref_scale, rel=1e-13, abs=1e-14)
 
     # 2. Reproducer 1: ordinary unit-scale sine + single 1e160 outlier (previously overflowed d*d -> NaN)

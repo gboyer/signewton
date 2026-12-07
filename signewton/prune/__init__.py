@@ -22,6 +22,6 @@ of each interval.
     p = signewton.prune.prune(t, x, include_regular_intervals=np.timedelta64(1, "h"))  # each hour's first, min, max
 """
 
-from ._api import ERROR_AT_A_TENTH, Pruned, prune
+from ._api import DEFAULT_NOISE_FLOOR, ERROR_AT_A_TENTH, Pruned, prune
 
-__all__ = ["ERROR_AT_A_TENTH", "Pruned", "prune"]
+__all__ = ["DEFAULT_NOISE_FLOOR", "ERROR_AT_A_TENTH", "Pruned", "prune"]

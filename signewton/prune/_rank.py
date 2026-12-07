@@ -263,14 +263,14 @@ def _weighted_quantile_inplace(xs: np.ndarray, ws: np.ndarray, target: float) ->
     lo = 0
     hi = len(xs) - 1
     acc = 0.0
+    state = np.uint64(0x9E3779B97F4A7C15)
     while lo < hi:
-        mid = (lo + hi) >> 1
-        # Median-of-3 pivot selection to avoid worst-case splits on structured inputs.
-        a, b, c = xs[lo], xs[mid], xs[hi]
-        if a <= b:
-            pivot = b if b <= c else (a if a >= c else c)
-        else:
-            pivot = a if a <= c else (b if b >= c else c)
+        # Deterministic xorshift64 random pivot to avoid O(n^2) splits on structured inputs.
+        state ^= state << np.uint64(13)
+        state ^= state >> np.uint64(7)
+        state ^= state << np.uint64(17)
+        p = lo + int(state % np.uint64(hi - lo + 1))
+        pivot = xs[p]
         lt = lo
         i = lo
         gt = hi

@@ -91,7 +91,7 @@ RULES = {
     "marginal (RMSE)": (lambda r, lam, h, b=BUDGET: R.marginal_rmse(r, lam), "λ", 1e-9, 5.0,
                         "minimise e + λk: the least mean RMSE for the total"),
     "amortized": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h), "θ", 1e-9, 5.0,
-                  "first k with √(e² − σ²) / (points added) < θ / hours, σ the block's noise (the default)"),
+                  "first k with √(e² − (1.05σ)²) / (points added) < θ / hours, σ the block's noise (the default)"),
     "amortized, no floor": (lambda r, th, h, b=BUDGET: R.amortized(r, th / h, False), "θ", 1e-9, 5.0,
                             "first k with e / (points added) < θ / hours"),
     "tolerance+noise": (lambda r, eps, h, b=BUDGET: R.rmse_noisy(r, eps), "ε", 1e-6, 5.0,
@@ -739,12 +739,15 @@ def noise_section(noise):
                        for off, on in (("off", "on"), ("doff", "don"))])
     body = ("<p>Straight lines through noisy samples always leave roughly σ of residual error until nearly every point "
             "is kept. On a quiet, noisy block whose scale is only a few σ, that noise looks like real signal relative "
-            "to the block's scale, so the RMSE pass keeps spending points just to trace it. With the noise floor enabled (the "
-            "default), the stopping criterion uses √(e² − σ²) instead of e—an estimate of the error against the true "
-            "signal beneath the noise. σ is estimated by <code>signewton.codec</code>'s shared Rust noise-floor estimator "
-            "(<code>signewton_rs.estimate_noise</code> via <code>signewton/prune/_noise.py</code>): 12th-order differences "
-            "with whiteness gating and lower-subband fallback on regular cadences, or normalized second divided "
-            "differences with exact-median cadence and lag-1/lag-2/long-lag whiteness gating on irregular cadences. No smoothing "
+            "to the block's scale, so the RMSE pass keeps spending points just to trace it. With the noise floor enabled "
+            "(<code>noise_floor: bool | float = True</code>, default <code>1.05</code>), the stopping criterion uses "
+            "√(e² − (1.05σ)²) instead of e—an estimate of the error against the true signal beneath the noise, with a "
+            "5% cushion so noisy blocks stop reliably even when the empirical σ estimate sits slightly below the curve, "
+            "followed by a strictly lossless same-error rewind across any non-monotone dip. σ is estimated by "
+            "<code>signewton.codec</code>'s shared Rust noise-floor estimator (<code>signewton_rs.estimate_noise</code> "
+            "via <code>signewton/prune/_noise.py</code>): 12th-order differences with whiteness gating and lower-subband "
+            "fallback on regular cadences, or normalized second divided differences with 90%-cadence and "
+            "lag-1/lag-2/long-lag whiteness gating on irregular cadences. No smoothing "
             "is applied and the point ranking stays unchanged; only the stopping point moves. The table shows, across "
             "1 h blocks of all days, the median σ relative to block scale, plus the points per hour (without → with "
             "the floor) and mean RMSE over scale against the scans underneath, at both θ = 0.0075 (coarse) "
@@ -757,7 +760,7 @@ def noise_section(noise):
              "false for historian archives where swinging door or a deadband retains points specifically because of "
              "their values. Even on a smooth tag, archived points pass white-noise tests just like raw scans and yield "
              "an apparent σ near CompDev. To prevent false triggers, the noise floor only runs when a block has a "
-             "scan cadence—at least 90% of intervals equal to one scan, or symmetric clock jitter up to ~50%, using "
+             "scan cadence—at least 90% of intervals within one scan (0.5×–1.5× the median scan interval), using "
              "signewton.codec's shared Rust cadence check. The table evaluates the tags' swinging-door archives over 1 h "
              "blocks across all days, showing archived points/h, the share of blocks activating the floor, and default "
              "prune points/h and RMSE over range against the 1 s scans (with and without <code>noise_floor</code>) "
@@ -1240,7 +1243,7 @@ def build_public_prune_curves():
 
         # Stopping boundaries for k >= k_min:
         #   noise_floor=False: θ * (k - k_min + 1)
-        #   noise_floor=True:  sqrt(σ_rel^2 + (θ * (k - k_min + 1))^2)
+        #   noise_floor=True:  sqrt((DEFAULT_NOISE_FLOOR * σ_rel)^2 + (θ * (k - k_min + 1))^2)
         k_min = r.min_points
         k_vals = np.unique(np.concatenate([
             np.arange(k_min, min(k_min + 20, n + 1), dtype=np.float64),
@@ -1252,14 +1255,15 @@ def build_public_prune_curves():
         diag_def = theta_def * (k_vals - k_min + 1.0)
         diag_crs = theta_coarse * (k_vals - k_min + 1.0)
         sigma_rel = r._noise
+        floor_rel = signewton.prune.DEFAULT_NOISE_FLOOR * sigma_rel
 
-        if sigma_rel > 0.0:
+        if floor_rel > 0.0:
             # Fainter dotted diagonals for noise_floor=False
             ax.loglog(x_pct, diag_def, color=C_TERTIARY, lw=0.9, ls=":", alpha=0.5)
             ax.loglog(x_pct, diag_crs, color=C_SECONDARY, lw=0.9, ls=":", alpha=0.5)
-            # Full-opacity nonlinear combined boundaries for noise_floor=True
-            ax.loglog(x_pct, np.hypot(sigma_rel, diag_def), color=C_TERTIARY, lw=1.35, ls="--")
-            ax.loglog(x_pct, np.hypot(sigma_rel, diag_crs), color=C_SECONDARY, lw=1.35, ls="-.")
+            # Full-opacity nonlinear combined boundaries for noise_floor=True (1.05σ)
+            ax.loglog(x_pct, np.hypot(floor_rel, diag_def), color=C_TERTIARY, lw=1.35, ls="--")
+            ax.loglog(x_pct, np.hypot(floor_rel, diag_crs), color=C_SECONDARY, lw=1.35, ls="-.")
         else:
             # No white noise detected: noise_floor=True coincides with the diagonal
             ax.loglog(x_pct, diag_def, color=C_TERTIARY, lw=1.35, ls="--")
@@ -1361,8 +1365,8 @@ res = sp.prune(times, values, error_per_point=1e-3, max_error=0.5)""")
             "median; log — down is less error); horizontal axis is percentage of points kept (log — left is smaller). "
             "Each panel plots both stopping boundaries for default θ and coarse θ = 0.005: the faint dotted diagonal "
             "<code>θ·(k − k<sub>min</sub> + 1)</code> for <code>noise_floor=False</code>, and the curved boundary "
-            "<code>√(σ<sub>rel</sub>² + (θ·(k − k<sub>min</sub> + 1))²)</code> for <code>noise_floor=True</code> "
-            "(which asymptotes to the detected white-noise floor <code>σ / scale</code> on noisy signals like SKAB, "
+            "<code>√((1.05·σ<sub>rel</sub>)² + (θ·(k − k<sub>min</sub> + 1))²)</code> for <code>noise_floor=True</code> "
+            "(which asymptotes to <code>1.05·σ / scale</code> on noisy signals like SKAB, "
             "Noisy Sine, Pyrometer, and ECG, and coincides with the diagonal on low-noise or irregular-clock signals "
             "like UCI Hydraulic, IRIS Seismic, and Smartphone IMU). The circle marks where default <code>prune()</code> "
             "stops, plotted at its post-<code>refine()</code> RMSE (so it can sit slightly below the unrefined stopping "
@@ -1684,7 +1688,8 @@ until almost every scan is kept. Without a noise floor, tightening θ just buys 
 would retain nearly every scan (2,941/h on white noise, 2,705/h on motor current, and 2,933/h on quiet pyrometer hours).
 <code>signewton.prune</code> avoids this by delegating to <code>signewton.codec</code>'s shared Rust white-noise estimator
 (12th-order differences with whiteness gating and lower-subband fallback on regular cadences, or 2nd divided
-differences on irregular cadences), then judging remaining error above that floor using √(e² − σ²). With the
+differences on irregular cadences), then judging remaining error above that floor using √(e² − (1.05σ)²) (configurable via
+<code>noise_floor: bool | float</code>, with a strictly lossless same-error rewind across any non-monotone dip). With the
 floor on, noise-dominated blocks drop from thousands of points/h to roughly 20–40 points/h (white noise, motor
 current, quiet level, vibration) while mixed signal+noise streams keep what their underlying structure needs and
 smooth signals keep refining normally.</p>

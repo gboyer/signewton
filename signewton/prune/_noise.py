@@ -7,10 +7,10 @@ so ``signewton.codec`` and ``signewton.prune`` share one implementation:
 
 - Regular-cadence series use 12th-order differences with lag-1/lag-2/long-lag whiteness
   gating, lower-subband anti-alias fallback, and a first-difference step cap.
-- Irregular-timestamp series are gated by the exact-median cadence check (accepting up to 10%
-  dropped scans or symmetric clock jitter up to ~50%, while rejecting value-selected archives
-  and Poisson arrivals) and use normalized second divided differences with exact per-pair
-  lag-1/lag-2 whiteness and lags 4..=7 decay gating.
+- Irregular-timestamp series are gated by the 90% single-scan cadence check (tolerating up to
+  10% dropped scans or moderate jitter, while rejecting value-selected archives and Poisson
+  arrivals) and use normalized second divided differences with exact per-pair lag-1/lag-2
+  whiteness and lags 4..=7 decay gating.
 """
 
 import numpy as np

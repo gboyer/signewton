@@ -37,7 +37,7 @@ Two passes choose the points:
   at any sampling rate; for blocks H times as long, divide it by H (that keeps about as many per
   hour on signals with structure). **The default** (`None`) is 0.5% of scale at a tenth of the
   input's points, `ERROR_AT_A_TENTH / (len(values) / 10)` (1.4e-5 for an hour of 1 s scans, no cap):
-  on the report's corpus ~159 points per hour on average (median 32). Since it scales with the input's
+  on the report's corpus ~176 points per hour on average (median 92). Since it scales with the input's
   length, it does the H for you, but it keeps fewer points per hour at 10 s scans as at 1 s: it is
   partly a compression ratio. Choose a rate for your data rather than rely on it.
   `error_per_point=0` makes every point worth keeping (with `max_points`: the best `max_points`);
@@ -89,12 +89,14 @@ its other values can stray past them, as they already can past the block's own r
 interval's minimum and maximum would no longer read back exactly. That is stricter than `refit` is
 about the block, on purpose: exact read-back is what the intervals are for.
 
-**The noise floor** (`noise_floor=True`, the default). Lines through noisy samples leave about the
+**The noise floor** (`noise_floor: bool | float = True`, default multiplier `DEFAULT_NOISE_FLOOR = 1.05`;
+`False` or `0.0` disables it). Lines through noisy samples leave about the
 noise's σ against them however many points are kept, until nearly all are, so the rmse pass on a
 quiet, noisy block keeps buying points that trace the noise: the block's scale is close to σ, and
-the noise looks like signal relative to it. With the floor it stops on √(e² - σ²) instead of e, an
-estimate of the error against the signal under the noise, and rewinds across any flat or
-non-monotone noise-floor plateau to the earliest count within 2σ/√n of the stopping RMSE. σ is computed by `signewton.codec`'s shared Rust noise
+the noise looks like signal relative to it. With the floor it stops on √(e² - (m·σ)²) instead of e
+(with `m = 1.05` by default, giving a 5% cushion against empirical σ estimation variance), followed by
+a strictly lossless same-error rewind to the earliest count whose raw RMSE is already ≤ the stopping
+count's raw RMSE. σ is computed by `signewton.codec`'s shared Rust noise
 estimator (`signewton_rs.estimate_noise`, wrapped in `signewton/prune/_noise.py`; `p.noise` reports it):
 regular-cadence series use 12th-order differences with whiteness gating, lower-subband anti-alias
 fallback, and a first-difference step cap, while irregular-cadence series use normalized second
@@ -107,11 +109,10 @@ the times were chosen independently of the values. An archive's weren't: swingin
 keeps a point because of its value, and on a smooth tag its points pass tests of white noise as well
 as raw scans do (temperature: σ read as 3x the scans' noise, about the CompDev, and the floor then
 doubled the error). That can't be told from the values, only from the times, so irregular timestamps
-only run the noise floor when they have a scan cadence: either at least 90% of intervals within one
-scan (0.5×–1.5× the exact median interval), or symmetric clock jitter up to ~50% (≥60% within one
-scan, symmetric tails, and <1.5% beyond 2.5× median), using the exact same cadence check as
-`signewton.codec`. Short series (< 128 regular samples, or
-fewer than 254 valid triplets on irregular times) return `0`. Dense scattered non-finite
+only run the noise floor when they have a scan cadence: at least 90% of intervals within one
+scan (0.5×–1.5× the median scan interval), using the exact same cadence check as
+`signewton.codec`. Short series (< 128 points on regular grids, or < 256 points / fewer than 254 valid
+triplets on irregular/jittered cadences) return `0`. Dense scattered non-finite
 samples (roughly >= 20% random NaNs, or every 4th sample NaN, leaving too few unmasked windows)
 also return `0`, whereas contiguous gaps and <= 10% random NaNs preserve the estimate. On
 irregular/gapped timestamps, plain white noise keeps the floor, while strongly curved or spiky
@@ -119,18 +120,18 @@ signals and high-frequency tones are rejected by the lag-1/lag-2 and long-lag wh
 archive or Poisson/event arrivals get none (`noise` 0). For an archive on a regular grid
 (resampled), pass `noise_floor=False`.
 
-On the report's corpus (1 h blocks, 1 s scans), at `error_per_point=0.0015` the noise-dominated
-signals keep a fraction of the points (white noise 95 → 12 per hour, motor current 67 → 12, the quiet tank level 77 → 11, vibration
-47 → 15) and smooth or quantized ones the same (temperature, tank level, valve, totalizer, sine), for
-0-10% more RMSE against the scans. On pure noise (120 hours), the kept lines are closer to the signal
-under it on average (0.28σ against 0.33σ RMSE; the worst hour 0.50σ against 0.38σ, where the lines
+On the report's corpus (1 h blocks, 1 s scans), at `error_per_point=0.0075` the noise-dominated
+signals keep a fraction of the points (white noise 70 → 9 per hour, motor current 39 → 11, the quiet tank level 57 → 10, vibration
+68 → 16) and smooth or quantized ones the same (temperature, tank level, valve, totalizer, sine), for
+0-10% more RMSE against the scans. On pure noise (120 hours, at the default), the kept lines are closer to the signal
+under it on average (0.29σ against 1.00σ RMSE; the worst hour 0.64σ against 1.03σ, where the lines
 from the required minimum and maximum lean on the few points left). Calibrated to the same total
 (36 per hour), it reaches the least mean RMSE possible for it, with roughly half the median error of
 the rule without the floor. Its cost is the sampling rate: correlated noise (a time constant of a few
 scans) reads partly as signal at 1 s and as noise at 10 s, so such a signal keeps fewer points per
 hour at 10 s. With the floor, a lower `error_per_point` no longer buys noise, which is what makes
-the default's low rate usable: without the floor, at the default, white noise keeps 2,941 of 3,600
-points per hour and motor current 2,705; with it 23 and 21. Noise-dominated signals level off at
+the default's low rate usable: without the floor, at the default, white noise keeps 3,147 of 3,600
+points per hour and motor current 2,847; with it 10 and 12. Noise-dominated signals level off at
 what their content needs, and only signals with structure at finer scales keep more. Narrow spikes
 on the noise (a pyrometer's hot items, about 10 s wide) are cheap in a time-weighted RMSE with or
 without the floor: a lower `error_per_point` (the default) or a `max_error` of a few σ keeps them. Scoring against a smoothed copy instead (Savitzky-Golay, a running

@@ -25,7 +25,7 @@ use std::sync::LazyLock;
 
 use crate::extreme_magnitudes::{ldexp, pow2_exact, prescale, SCALE_LIMIT};
 use crate::format::{CODE_NAN, CODE_ON_GRID};
-use crate::time::CADENCE_SHARE;
+use crate::time::{detect_scan_interval, CADENCE_SHARE};
 
 /// Ratio of standard deviation to mean absolute deviation for a Gaussian distribution
 /// (`sqrt(pi / 2)`).
@@ -1035,100 +1035,28 @@ pub fn estimate_masked_noise(
 // Irregular-timestamp path (cadence & second divided differences)
 // ---------------------------------------------------------------------------
 
-/// Minimum fraction of one-scan intervals required for the symmetric-jitter cadence branch.
-const JITTER_CADENCE_SHARE: f64 = 0.60;
-
-/// Maximum asymmetry `|R - L|` allowed by the symmetric-jitter cadence branch.
-const JITTER_MAX_ASYMMETRY: f64 = 0.08;
-
-/// Maximum right-tail fraction `R` allowed by the symmetric-jitter cadence branch.
-const JITTER_MAX_RIGHT: f64 = 0.22;
-
-/// Maximum far-right tail fraction (`dt >= 2.5 * scan`) allowed by the symmetric-jitter branch.
-const JITTER_MAX_TAIL25: f64 = 0.015;
-
 /// Long-lag decay lags for 2nd divided differences (beyond 3-sample support).
 const IRREGULAR_DECAY_LAGS: [usize; 4] = [4, 5, 6, 7];
 
-/// Determines a block's single-scan interval window using an exact `O(N)` median interval.
+/// Determines a block's single-scan interval window if nearly all intervals follow one cadence.
 ///
-/// Accepts either:
-/// - **Mostly regular cadence**: at least `CADENCE_SHARE` (`90%`) of intervals lie strictly in
-///   `(scan / 2, scan + (scan + 1) / 2)`. Returns `(lower, upper, share)`.
-/// - **Symmetric clock jitter**: at least `60%` in `(lower, upper)`, `|R - L| < 0.08`, `R < 0.22`,
-///   and `< 1.5%` of intervals `>= 2.5 * scan`. Returns `(0, hi25, share)` so jittered single-scan
-///   triplets remain valid while large dropouts are excluded.
-///
-/// Otherwise returns `(0, 0, share)`.
-fn cadence_with_scratch(ticks: &[i64], scratch_diffs: &mut [f64]) -> (i64, i64, f64) {
+/// Returns `(lower, upper, share)` where intervals strictly in `(lower, upper)` represent one scan
+/// and `share` is their fraction of all intervals. When `share < CADENCE_SHARE` or no positive
+/// cadence exists, returns `(0, 0, share)`.
+pub fn cadence(ticks: &[i64]) -> (i64, i64, f64) {
     if ticks.len() < 2 {
         return (0, 0, 0.0);
     }
-    let num_intervals = ticks.len() - 1;
-    let mid = num_intervals / 2;
-    let scan = if scratch_diffs.len() >= num_intervals {
-        let buf = &mut scratch_diffs[..num_intervals];
-        for (dst, pair) in buf.iter_mut().zip(ticks.windows(2)) {
-            *dst = f64::from_bits(pair[1].saturating_sub(pair[0]) as u64);
-        }
-        let (_, median_bits, _) =
-            buf.select_nth_unstable_by(mid, |a, b| (a.to_bits() as i64).cmp(&(b.to_bits() as i64)));
-        median_bits.to_bits() as i64
-    } else {
-        let mut intervals: Vec<i64> = ticks
-            .windows(2)
-            .map(|pair| pair[1].saturating_sub(pair[0]))
-            .collect();
-        let (_, median, _) = intervals.select_nth_unstable(mid);
-        *median
-    };
-    if scan <= 0 || scan >= (1i64 << 62) {
+    let (_, lower, upper, num_one_scan) = detect_scan_interval(ticks);
+    if upper == 0 {
         return (0, 0, 0.0);
     }
-    let lower = scan / 2;
-    let upper = scan + (scan + 1) / 2;
-    let scan_u128 = scan as u128;
-    let mut n_left = 0usize;
-    let mut n_right = 0usize;
-    let mut n_tail25 = 0usize;
-    for pair in ticks.windows(2) {
-        let dt = pair[1].saturating_sub(pair[0]);
-        if dt <= lower {
-            n_left += 1;
-        } else if dt >= upper {
-            n_right += 1;
-            if (dt as u128) * 2 >= scan_u128 * 5 {
-                n_tail25 += 1;
-            }
-        }
+    let num_intervals = ticks.len() - 1;
+    let share = (num_one_scan as f64) / (num_intervals as f64);
+    if share < CADENCE_SHARE {
+        return (0, 0, share);
     }
-    let total = num_intervals as f64;
-    let left_frac = (n_left as f64) / total;
-    let right_frac = (n_right as f64) / total;
-    let share = ((num_intervals - n_left - n_right) as f64) / total;
-    if share >= CADENCE_SHARE {
-        return (lower, upper, share);
-    }
-    let tail25 = (n_tail25 as f64) / total;
-    if share >= JITTER_CADENCE_SHARE
-        && (right_frac - left_frac).abs() < JITTER_MAX_ASYMMETRY
-        && right_frac < JITTER_MAX_RIGHT
-        && tail25 < JITTER_MAX_TAIL25
-    {
-        let hi25 = scan.saturating_mul(2).saturating_add((scan + 1) / 2);
-        return (0, hi25, share);
-    }
-    (0, 0, share)
-}
-
-/// Determines a block's single-scan interval window if intervals follow one cadence or symmetric
-/// clock jitter.
-///
-/// Returns `(lower, upper, share)` where intervals strictly in `(lower, upper)` are valid for
-/// divided-difference triplets and `share` is the fraction of intervals in the one-scan window.
-/// When no cadence is detected, returns `(0, 0, share)`.
-pub fn cadence(ticks: &[i64]) -> (i64, i64, f64) {
-    cadence_with_scratch(ticks, &mut [])
+    (lower, upper, share)
 }
 
 /// Estimates white-noise parameters on irregular timestamps via normalized 2nd divided
@@ -1344,7 +1272,7 @@ pub fn estimate_block_noise(
             min_sigma,
         );
     }
-    let (lower, upper, _) = cadence_with_scratch(ticks, scratch_diffs);
+    let (lower, upper, _) = cadence(ticks);
     if upper == 0 {
         return (0.0, 0.0);
     }
@@ -1823,57 +1751,52 @@ mod tests {
     }
 
     #[test]
-    fn irregular_symmetric_clock_jitter_30_and_50_percent() {
+    fn irregular_moderate_clock_jitter_estimates_sigma() {
         let n = 4000;
         let sigma_true = 1.5;
 
-        // 30% and 50% Gaussian clock jitter (clamped to strictly positive steps)
-        for (seed, jitter_frac) in [(201u64, 0.30), (202u64, 0.50)] {
-            let mut rng = Rng::new(seed);
-            let mut ticks = Vec::with_capacity(n);
-            let mut t = 0i64;
-            for _ in 0..n {
-                ticks.push(t);
-                let step = (1000.0 * (1.0 + jitter_frac * rng.normal()))
-                    .round()
-                    .max(10.0) as i64;
-                t += step;
-            }
-            let x: Vec<f64> = ticks
-                .iter()
-                .map(|&tk| 20.0 + 1e-4 * (tk as f64) + sigma_true * rng.normal())
-                .collect();
-            let (sigma, rho) = estimate_series_noise(&x, &ticks);
-            assert!(
-                rho > NOISE_GATE,
-                "Gaussian jitter {jitter_frac}: expected gate pass, got rho={rho}, sigma={sigma}"
-            );
-            assert!(
-                (sigma - sigma_true).abs() / sigma_true < 0.12,
-                "Gaussian jitter {jitter_frac}: sigma={sigma}, expected≈{sigma_true}"
-            );
+        // ±20% uniform jitter and 15% Gaussian jitter keep >= 90% cadence and estimate sigma.
+        let mut rng = Rng::new(201);
+        let mut ticks_unif = Vec::with_capacity(n);
+        let mut t = 0i64;
+        for _ in 0..n {
+            ticks_unif.push(t);
+            t += 1000 + rng.range_i64(-200, 201);
         }
+        let x_unif: Vec<f64> = ticks_unif
+            .iter()
+            .map(|&tk| 20.0 + 1e-4 * (tk as f64) + sigma_true * rng.normal())
+            .collect();
+        let (sigma, rho) = estimate_series_noise(&x_unif, &ticks_unif);
+        assert!(
+            rho > NOISE_GATE,
+            "Uniform ±20% jitter: expected gate pass, got rho={rho}, sigma={sigma}"
+        );
+        assert!(
+            (sigma - sigma_true).abs() / sigma_true < 0.10,
+            "Uniform ±20% jitter: sigma={sigma}, expected≈{sigma_true}"
+        );
 
-        // Uniform ±50% and ±75% clock jitter
-        for (seed, half_width) in [(203u64, 500i64), (204u64, 750i64)] {
-            let mut rng = Rng::new(seed);
-            let mut ticks = Vec::with_capacity(n);
-            let mut t = 0i64;
-            for _ in 0..n {
-                ticks.push(t);
-                t += 1000 + rng.range_i64(-half_width, half_width + 1);
-            }
-            let x: Vec<f64> = (0..n).map(|_| sigma_true * rng.normal()).collect();
-            let (sigma, rho) = estimate_series_noise(&x, &ticks);
-            assert!(
-                rho > NOISE_GATE,
-                "Uniform jitter ±{half_width}: expected gate pass, got rho={rho}, sigma={sigma}"
-            );
-            assert!(
-                (sigma - sigma_true).abs() / sigma_true < 0.12,
-                "Uniform jitter ±{half_width}: sigma={sigma}, expected≈{sigma_true}"
-            );
+        let mut ticks_gauss = Vec::with_capacity(n);
+        let mut tg = 0i64;
+        for _ in 0..n {
+            ticks_gauss.push(tg);
+            let step = (1000.0 * (1.0 + 0.15 * rng.normal())).round().max(10.0) as i64;
+            tg += step;
         }
+        let x_gauss: Vec<f64> = ticks_gauss
+            .iter()
+            .map(|&tk| 20.0 + 1e-4 * (tk as f64) + sigma_true * rng.normal())
+            .collect();
+        let (sigma_g, rho_g) = estimate_series_noise(&x_gauss, &ticks_gauss);
+        assert!(
+            rho_g > NOISE_GATE,
+            "Gaussian 15% jitter: expected gate pass, got rho={rho_g}, sigma={sigma_g}"
+        );
+        assert!(
+            (sigma_g - sigma_true).abs() / sigma_true < 0.10,
+            "Gaussian 15% jitter: sigma={sigma_g}, expected≈{sigma_true}"
+        );
     }
 
     #[test]
