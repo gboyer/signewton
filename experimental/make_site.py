@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Garry Boyer
 """Generate the overview homepage (report/index.html) and rendered format spec (report/spec.html).
 
-    cd experimental && uv run python make_site.py
+cd experimental && uv run python make_site.py
 """
 
 from __future__ import annotations
@@ -124,6 +124,7 @@ def markdown_to_html(md: str) -> tuple[str, list[tuple[str, str, list[tuple[str,
 
         # Pipe table
         if "|" in line and i + 1 < n and re.match(r"^\s*\|?[\s:|-]+\|[\s:|-]*$", lines[i + 1]):
+
             def split_row(row: str) -> list[str]:
                 r = row.strip()
                 if r.startswith("|"):
@@ -148,14 +149,12 @@ def markdown_to_html(md: str) -> tuple[str, list[tuple[str, str, list[tuple[str,
                 rows.append(split_row(lines[i]))
                 i += 1
             th = "".join(
-                f"<th{aligns[c] if c < len(aligns) else ' class=l'}>{render_inline(cell)}</th>"
-                for c, cell in enumerate(headers)
+                f"<th{aligns[c] if c < len(aligns) else ' class=l'}>{render_inline(cell)}</th>" for c, cell in enumerate(headers)
             )
             trs = []
             for row in rows:
                 tds = "".join(
-                    f"<td{aligns[c] if c < len(aligns) else ' class=l'}>{render_inline(cell)}</td>"
-                    for c, cell in enumerate(row)
+                    f"<td{aligns[c] if c < len(aligns) else ' class=l'}>{render_inline(cell)}</td>" for c, cell in enumerate(row)
                 )
                 trs.append(f"<tr>{tds}</tr>")
             out.append(f"<table><tr>{th}</tr>{''.join(trs)}</table>")
@@ -210,7 +209,12 @@ def markdown_to_html(md: str) -> tuple[str, list[tuple[str, str, list[tuple[str,
                 if tag == "ul" and cur_ul and len(cur_ul.group(1)) == base_indent:
                     item_lines = [cur_ul.group(2)]
                     i += 1
-                    while i < n and lines[i].strip() and not re.match(r"^\s*([-*]|\d+\.)\s+", lines[i]) and not lines[i].startswith("#"):
+                    while (
+                        i < n
+                        and lines[i].strip()
+                        and not re.match(r"^\s*([-*]|\d+\.)\s+", lines[i])
+                        and not lines[i].startswith("#")
+                    ):
                         item_lines.append(lines[i].strip())
                         i += 1
                     items.append(f"<li>{render_inline(' '.join(item_lines))}</li>")
@@ -218,7 +222,12 @@ def markdown_to_html(md: str) -> tuple[str, list[tuple[str, str, list[tuple[str,
                 if tag == "ol" and cur_ol and len(cur_ol.group(1)) == base_indent:
                     item_lines = [cur_ol.group(2)]
                     i += 1
-                    while i < n and lines[i].strip() and not re.match(r"^\s*([-*]|\d+\.)\s+", lines[i]) and not lines[i].startswith("#"):
+                    while (
+                        i < n
+                        and lines[i].strip()
+                        and not re.match(r"^\s*([-*]|\d+\.)\s+", lines[i])
+                        and not lines[i].startswith("#")
+                    ):
                         item_lines.append(lines[i].strip())
                         i += 1
                     items.append(f"<li>{render_inline(' '.join(item_lines))}</li>")
@@ -333,7 +342,10 @@ a single block group.</p>
     <div class='kpi-sub'>Bits per original 128-bit <code>(t, v)</code> sample on PLC &amp; smart-meter bundles (8–41% smaller than naive chaining)</div>
   </div>
 </div>
-{code_snippet("Quickstart", '''import signewton.codec as sc, signewton.prune as sp
+{
+        code_snippet(
+            "Quickstart",
+            '''import signewton.codec as sc, signewton.prune as sp
 
 # Compress float64 values (+ optional timestamps) directly:
 payload = sc.encode_group(values, times=times, block_len=1000).payload
@@ -341,7 +353,9 @@ decoded = sc.decode_group(payload)                    # .values, .times
 
 # Or jointly prune + pack multiple tagged series in one pure-Rust call:
 res = sp.encode_tagged({"sensor_1": sp.PruneSeriesInput(values, times, max_error=0.5)})
-bundle, diag = res.group.payload, res.diagnostics["sensor_1"]''')}"""
+bundle, diag = res.group.payload, res.diagnostics["sensor_1"]''',
+        )
+    }"""
 
     cards = """<h2 id='explore'>Explore SigNewton</h2>
 <div class='card-grid'>

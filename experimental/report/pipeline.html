@@ -100,7 +100,7 @@ diag = res.diagnostics[&quot;temp&quot;]       # kept_count, rmse, pruned_max_er
 <p>Zoomed-out overviews (left) and zoomed-in reconstructions with synchronized residuals (right) across three real
 multi-channel public datasets. Flip between <b>Joint Prune + Codec</b>, <b>Coarse Joint</b>, and
 <b>Codec Only</b> to see how joint <code>0.35 × rmse</code> quantization matches pruned fidelity at lower bitrate.</p>
-<div class='compare-box'><div class='compare-bar'><span class='compare-title'>Compare pipeline stages in place:</span><div class='compare-pills' role='group'><button type='button' class='active' data-idx='0' aria-pressed='true'>Joint Prune + Codec</button><button type='button' class='' data-idx='1' aria-pressed='false'>Coarse Joint (θ=1e-3)</button><button type='button' class='' data-idx='2' aria-pressed='false'>Codec Only (no prune)</button></div></div><div class='compare-panel active' data-idx='0'><img src='pipeline-expo-default.svg' alt='All Together Data Expo: Joint Prune + Codec'><div class='compare-caption'><b>Joint Prune + Codec (<code>signewton.prune.encode_group</code>):</b> Drops 62–100% of redundant points on these active windows, disables redundant codec noise estimation (<code>noise_floor_sigma=0</code>), and sets codec <code>absolute_tolerance = 0.35 × pruned.rmse</code>—reaching <b>0.19–4.42 bits/orig-sample</b> here while keeping end-to-end RMSE within ~1% of unquantized pruning.</div></div><div class='compare-panel' data-idx='1'><img src='pipeline-expo-coarse.svg' alt='All Together Data Expo: Coarse Joint (θ=1e-3)'><div class='compare-caption'><b>Coarse Joint (<code>θ=1e-3</code>):</b> Pushes storage down to <b>0.09–1.35 bits/original sample</b>, visibly simplifying small fluctuations into straight chords while preserving every step and peak.</div></div><div class='compare-panel' data-idx='2'><img src='pipeline-expo-codec.svg' alt='All Together Data Expo: Codec Only (no prune)'><div class='compare-caption'><b>Codec Only (no prune):</b> Keeps 100% of timestamps and values (exact on UCI Power &amp; Hydraulic), at <b>3.42–6.94 bits/sample</b>. Compare against Joint Prune + Codec to see the exact storage-vs-fidelity tradeoff.</div></div></div>
+<div class='compare-box'><div class='compare-bar'><span class='compare-title'>Compare pipeline stages in place:</span><div class='compare-pills' role='group'><button type='button' class='active' data-idx='0' aria-pressed='true'>Joint Prune + Codec</button><button type='button' class='' data-idx='1' aria-pressed='false'>Coarse Joint (θ=1e-3)</button><button type='button' class='' data-idx='2' aria-pressed='false'>Codec Only (no prune)</button></div></div><div class='compare-panel active' data-idx='0'><img src='pipeline-expo-default.svg' alt='All Together Data Expo: Joint Prune + Codec'><div class='compare-caption'><b>Joint Prune + Codec (<code>signewton.prune.encode_group</code>):</b> Drops 62.2–99.6% of redundant points on these active windows, disables redundant codec noise estimation (<code>noise_floor_sigma=0</code>), and sets codec <code>absolute_tolerance = 0.35 × pruned.rmse</code>—reaching <b>0.19–4.42 bits/orig-sample</b> here while keeping end-to-end RMSE within ~1% of unquantized pruning.</div></div><div class='compare-panel' data-idx='1'><img src='pipeline-expo-coarse.svg' alt='All Together Data Expo: Coarse Joint (θ=1e-3)'><div class='compare-caption'><b>Coarse Joint (<code>θ=1e-3</code>):</b> Pushes storage down to <b>0.09–1.35 bits/original sample</b>, visibly simplifying small fluctuations in UCI Power and Hydraulic into straight chords while preserving every step and peak (SKAB's 1-h window already hits its noise floor at default settings, so both tabs keep the same 13 pts).</div></div><div class='compare-panel' data-idx='2'><img src='pipeline-expo-codec.svg' alt='All Together Data Expo: Codec Only (no prune)'><div class='compare-caption'><b>Codec Only (no prune):</b> Keeps 100% of timestamps and values (exact on UCI Hydraulic PS1; noise-floored within 16-bit precision elsewhere), at <b>3.42–6.94 bits/sample</b>. Compare against Joint Prune + Codec to see the exact storage-vs-fidelity tradeoff.</div></div></div>
 
 <h2 id='tradeoff'>2. Error vs. size tradeoffs &amp; compounding reduction</h2>
 <p>Bits per <em>original</em> sample across the full multi-channel bundles (all channels + timestamps packed together),
@@ -119,14 +119,24 @@ keeping total end-to-end RMSE within a few percent of unquantized pruning:</p>
   <li><b>No redundant work:</b> pruned series pass <code>noise_floor_sigma=0.0</code>, avoiding codec noise re-estimation
   on irregular pruned vertices (while pass-through <code>SeriesInput</code> entries in the same tagged group can still
   enable or override <code>noise_floor_sigma</code>).</li>
-  <li><b>Hard <code>max_error=E</code> guarantees:</b> reserves <code>max(0.10·E, min(0.50·E, global_floor))</code> for the
-  codec precision floor <code>range / bits_divisor(max_quantize_bits)</code> (applying even with
-  <code>codec_tolerance_ratio=0</code> or <code>include_regular_intervals</code>), and reports exact compliance in
-  <code>res.diagnostics</code> (<code>pruned_max_error</code>, <code>max_error_met</code>,
-  <code>max_error_exceeded</code>) with a tag-named warning if <code>max_points</code>, <code>refit</code>, or a
-  precision floor above <code>0.50·E</code> pushes end-to-end error past <code>E</code>.</li>
+  <li><b>Hard <code>max_error=E</code> guarantees:</b> reserves
+  <code>max(tol_share, min(0.50·E, global_floor))</code> for the codec precision floor
+  <code>range / bits_divisor(max_quantize_bits)</code>—where <code>tol_share</code> is <code>0.10·E</code> by
+  default and drops to <code>0</code> when <code>codec_tolerance_ratio=0</code> or
+  <code>include_regular_intervals</code> is set (while the 50%-capped floor reserve
+  <code>min(0.50·E, global_floor)</code> still applies in both cases unless
+  <code>max_error_codec_fraction=0</code>)—and reports exact compliance in <code>res.diagnostics</code>
+  (<code>pruned_max_error</code>, <code>max_error_met</code>, <code>max_error_exceeded</code>) with a tag-named
+  warning if <code>max_points</code>, <code>refit</code>, or a precision floor above <code>0.50·E</code> pushes
+  end-to-end error past <code>E</code>.</li>
 </ul>
 <table><tr><th class='l'>multi-channel bundle</th><th>ch</th><th>orig samples</th><th>raw zstd</th><th>codec only</th><th>naive prune+codec</th><th>joint prune+codec</th><th>joint saving</th><th>ratio vs 128b</th><th>pts kept</th><th>prune RMSE</th><th>total RMSE</th></tr><tr><td class='l'><b>UCI Power (7 ch, 1 min)</b></td><td>7</td><td>20,160</td><td>17.30 bps</td><td>3.62 bps</td><td>2.83 bps</td><td><b>2.39 bps</b></td><td><b>−15.5%</b></td><td><b>54×</b></td><td>27.9%</td><td>0.689%</td><td><b>0.694%</b></td></tr><tr><td class='l'><b>UCI Hydraulic (5 ch, 1–100 Hz)</b></td><td>5</td><td>38,160</td><td>23.31 bps</td><td>3.53 bps</td><td>1.18 bps</td><td><b>1.08 bps</b></td><td><b>−8.0%</b></td><td><b>118×</b></td><td>8.5%</td><td>1.05%</td><td><b>1.05%</b></td></tr><tr><td class='l'><b>SKAB Industrial (7 ch, 1 Hz)</b></td><td>7</td><td>25,200</td><td>32.88 bps</td><td>7.62 bps</td><td>3.09 bps</td><td><b>1.82 bps</b></td><td><b>−41.1%</b></td><td><b>70×</b></td><td>21.7%</td><td>9.07%</td><td><b>9.1%</b></td></tr><tr><td class='l'><b>CWRU Vibration (2 ch, 48 kHz — counter-example)</b></td><td>2</td><td>24,000</td><td>31.12 bps</td><td>9.45 bps</td><td>8.57 bps</td><td><b>6.55 bps</b></td><td><b>−23.5%</b></td><td><b>20×</b></td><td>74.3%</td><td>0.494%</td><td><b>0.499%</b></td></tr></table>
+<p class='muted'><b>Note on SKAB bitrate:</b> SKAB's 7 PLC channels contain 251 clock drops on an irregular 1-Hz
+grid, so irregular-time timestamps account for roughly 3 bps of its codec-only size (7.62 bps)
+while stricter irregular-time noise gating retains 21.7% of vertices
+(3.09 bps naive). Applying the joint <code>0.35 × rmse</code> tolerance saves
+41.1% down to <b>1.82 bps</b> at virtually unchanged RMSE
+(9.07% &rarr; 9.1%).</p>
 <div class='callout'>
   <b>Counter-example — CWRU Vibration (2 ch, 48 kHz):</b> High-frequency oscillatory waveforms have few straight-line
   stretches, so default pruning still retains 74.3% of points and reaches
@@ -154,7 +164,7 @@ keeping total end-to-end RMSE within a few percent of unquantized pruning:</p>
   <tr>
     <td class='l'><b>Slow / oversampled telemetry</b><br><span class='muted'>PLC, smart meters, SCADA, weather</span></td>
     <td class='l'><code>signewton.prune.encode_tagged</code> (<code>PruneSeriesInput</code>)</td>
-    <td class='l'>90–98% fewer points; 1.08–2.39 bits/orig-sample</td>
+    <td class='l'>72–92% fewer points; 1.08–2.39 bits/orig-sample</td>
     <td class='l'><a href='prune.html'>Prune &rarr;</a></td>
   </tr>
   <tr>

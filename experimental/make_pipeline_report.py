@@ -56,10 +56,7 @@ def load_multichannel_bundles() -> list[dict[str, Any]]:
             "key": "power",
             "label": "UCI Power (7 ch, 1 min)",
             "kind": "ideal",
-            "channels": {
-                s.name: (_to_ns(s.times[:n_pwr]), np.ascontiguousarray(s.values[:n_pwr]))
-                for s in pwr
-            },
+            "channels": {s.name: (_to_ns(s.times[:n_pwr]), np.ascontiguousarray(s.values[:n_pwr])) for s in pwr},
             "note": "7 smart-meter channels over 48 h (regular 1-min clock + NaN gaps)",
         }
     )
@@ -93,10 +90,7 @@ def load_multichannel_bundles() -> list[dict[str, Any]]:
             "key": "skab",
             "label": "SKAB Industrial (7 ch, 1 Hz)",
             "kind": "ideal",
-            "channels": {
-                s.name: (_to_ns(s.times[:n_skab]), np.ascontiguousarray(s.values[:n_skab]))
-                for s in skab
-            },
+            "channels": {s.name: (_to_ns(s.times[:n_skab]), np.ascontiguousarray(s.values[:n_skab])) for s in skab},
             "note": "7 water-plant PLC sensors over 1 h (real clock drops)",
         }
     )
@@ -135,39 +129,35 @@ def eval_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
 
     # Codec only (multi-series encode_tagged)
     t0 = time.perf_counter()
-    tagged_raw = {
-        tag: sc.SeriesInput(v, t.view("datetime64[ns]")) for tag, (t, v) in chs.items()
-    }
+    tagged_raw = {tag: sc.SeriesInput(v, t.view("datetime64[ns]")) for tag, (t, v) in chs.items()}
     grp_codec = sc.encode_tagged(tagged_raw)
     t_codec_enc = time.perf_counter() - t0
     codec_bps = 8.0 * len(grp_codec.payload) / tot_n
 
     def _run_pipeline(theta: float | None, *, joint: bool) -> dict[str, Any]:
+        pruned_ref: dict[str, sp.Pruned] = {}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             if joint:
                 inputs_j = {
-                    tag: sp.PruneSeriesInput(
-                        v, t.view("datetime64[ns]"), error_per_point=theta
-                    )
-                    for tag, (t, v) in chs.items()
+                    tag: sp.PruneSeriesInput(v, t.view("datetime64[ns]"), error_per_point=theta) for tag, (t, v) in chs.items()
                 }
                 t0 = time.perf_counter()
                 res_j = sp.encode_tagged(inputs_j)
                 enc_s = time.perf_counter() - t0
                 grp = res_j.group
                 kept_tot = sum(d.kept_count for d in res_j.diagnostics.values())
+                for tag, (t_ns, v) in chs.items():
+                    t_dt = t_ns.view("datetime64[ns]")
+                    pruned_ref[tag] = sp.prune(t_dt, v) if theta is None else sp.prune(t_dt, v, error_per_point=theta)
             else:
                 t0 = time.perf_counter()
                 pruned_inputs: dict[str, sc.SeriesInput] = {}
                 kept_tot = 0
                 for tag, (t_ns, v) in chs.items():
                     t_dt = t_ns.view("datetime64[ns]")
-                    res_p = (
-                        sp.prune(t_dt, v)
-                        if theta is None
-                        else sp.prune(t_dt, v, error_per_point=theta)
-                    )
+                    res_p = sp.prune(t_dt, v) if theta is None else sp.prune(t_dt, v, error_per_point=theta)
+                    pruned_ref[tag] = res_p
                     pruned_inputs[tag] = sc.SeriesInput(res_p.values, res_p.times)
                     kept_tot += len(res_p)
                 grp = sc.encode_tagged(pruned_inputs)
@@ -181,16 +171,13 @@ def eval_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         # Compute prune-only and end-to-end sample RMSE consistently onto original timestamps
         prune_rmses: list[float] = []
         total_rmses: list[float] = []
-        codec_deltas: list[float] = []
         for tag, (t_ns, v) in chs.items():
-            t_dt = t_ns.view("datetime64[ns]")
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                pr_ref = (
-                    sp.prune(t_dt, v)
-                    if theta is None
-                    else sp.prune(t_dt, v, error_per_point=theta)
-                )
+            pr_ref = pruned_ref[tag]
+            ds = dec_series[tag]
+            assert ds.times is not None
+            assert len(ds.values) == len(pr_ref.values), (
+                f"{tag}: joint={joint} len mismatch {len(ds.values)} vs {len(pr_ref.values)}"
+            )
             finite = np.isfinite(v)
             span = float(np.max(v[finite]) - np.min(v[finite])) or 1.0
             interp_pr = np.interp(
@@ -198,30 +185,13 @@ def eval_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
                 pr_ref.times.view(np.int64).astype(np.float64),
                 pr_ref.values.astype(np.float64),
             )
-            prune_rmses.append(
-                float(np.sqrt(np.mean((interp_pr[finite] - v[finite]) ** 2))) / span
-            )
+            prune_rmses.append(float(np.sqrt(np.mean((interp_pr[finite] - v[finite]) ** 2))) / span)
 
-            ds = dec_series[tag]
-            assert ds.times is not None
             dt_ns = ds.times.view(np.int64)
             dv = ds.values
-            interp_dec = np.interp(
-                t_ns.astype(np.float64), dt_ns.astype(np.float64), dv.astype(np.float64)
-            )
-            tot_r = (
-                float(np.sqrt(np.mean((interp_dec[finite] - v[finite]) ** 2))) / span
-            )
+            interp_dec = np.interp(t_ns.astype(np.float64), dt_ns.astype(np.float64), dv.astype(np.float64))
+            tot_r = float(np.sqrt(np.mean((interp_dec[finite] - v[finite]) ** 2))) / span
             total_rmses.append(tot_r)
-
-            orig_p = np.asarray(pr_ref.values, dtype=np.float64)
-            pf = np.isfinite(orig_p)
-            cd = (
-                float(np.sqrt(np.mean((dv[pf] - orig_p[pf]) ** 2))) / span
-                if np.any(pf)
-                else 0.0
-            )
-            codec_deltas.append(cd)
 
         bps = 8.0 * len(grp.payload) / tot_n
         return {
@@ -231,7 +201,6 @@ def eval_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
             "ratio_64": 64.0 / bps,
             "kept_pct": 100.0 * kept_tot / tot_n,
             "prune_rmse_pct": 100.0 * float(np.mean(prune_rmses)),
-            "codec_rmse_pct": 100.0 * float(np.mean(codec_deltas)),
             "total_rmse_pct": 100.0 * float(np.mean(total_rmses)),
             "enc_ms": 1e3 * enc_s,
             "dec_ms": 1e3 * dec_s,
@@ -299,6 +268,7 @@ def build_pipeline_expo() -> str:
         rows: list[dict[str, Any]] = []
         bps_vals: list[float] = []
         kept_pcts: list[float] = []
+        max_errs: list[float] = []
         for s, y_ylim in zip(loaded, y_ylims):
             o0, o1 = s.overview_slice
             z0, z1 = s.zoom_slice
@@ -347,6 +317,7 @@ def build_pipeline_expo() -> str:
             diff = np.abs(y_rec_ov[finite] - x_ov[finite])
             rmse_pct = 100.0 * float(np.sqrt(np.mean(diff**2))) / span
             max_err = float(np.max(diff))
+            max_errs.append(max_err)
 
             t0 = t_ov_ns[0]
             ov_scale = _time_scale(s.time_unit)
@@ -361,8 +332,7 @@ def build_pipeline_expo() -> str:
             row_d: dict[str, Any] = {
                 "title": f"{s.label} — {bps_orig:.2f} bps ({ratio_128:.0f}×) · RMSE {rmse_pct:.2g}%",
                 "zoom_title": (
-                    f"Zoomed ({kept_n:,}/{len(x_ov):,} pts = {100.0 * kept_n / len(x_ov):.1f}% "
-                    f"· max {max_err:.3g} {s.unit})"
+                    f"Zoomed ({kept_n:,}/{len(x_ov):,} pts = {100.0 * kept_n / len(x_ov):.1f}% · max {max_err:.3g} {s.unit})"
                 ),
                 "t_ov": t_ov,
                 "y_raw_ov": x_ov,
@@ -391,15 +361,13 @@ def build_pipeline_expo() -> str:
             comp_label=comp_label,
             show_kept_dots=(mode != "codec_only"),
         )
-        img = save_fig(
-            fig, OUT, f"pipeline-expo-{slug_name}", f"All Together Data Expo: {pill_label}"
-        )
+        img = save_fig(fig, OUT, f"pipeline-expo-{slug_name}", f"All Together Data Expo: {pill_label}")
         b_lo, b_hi = min(bps_vals), max(bps_vals)
         drop_lo, drop_hi = 100.0 - max(kept_pcts), 100.0 - min(kept_pcts)
         if slug_name == "default":
             cap = (
                 f"<b>Joint Prune + Codec (<code>signewton.prune.encode_group</code>):</b> "
-                f"Drops {drop_lo:.0f}–{drop_hi:.0f}% of redundant points on these active windows, "
+                f"Drops {drop_lo:.1f}–{drop_hi:.1f}% of redundant points on these active windows, "
                 f"disables redundant codec noise estimation (<code>noise_floor_sigma=0</code>), and sets "
                 f"codec <code>absolute_tolerance = 0.35 × pruned.rmse</code>—reaching <b>{b_lo:.2f}–{b_hi:.2f} "
                 "bits/orig-sample</b> here while keeping end-to-end RMSE within ~1% of unquantized pruning."
@@ -408,12 +376,19 @@ def build_pipeline_expo() -> str:
             cap = (
                 f"<b>Coarse Joint (<code>θ=1e-3</code>):</b> Pushes storage down to "
                 f"<b>{b_lo:.2f}–{b_hi:.2f} bits/original sample</b>, visibly simplifying small "
-                "fluctuations into straight chords while preserving every step and peak."
+                "fluctuations in UCI Power and Hydraulic into straight chords while preserving every step and peak "
+                "(SKAB's 1-h window already hits its noise floor at default settings, so both tabs keep the same 13 pts)."
             )
         else:
+            exact_names = [s.label.split(" (")[0] for s, m in zip(loaded, max_errs) if m == 0.0]
+            exact_note = (
+                f"exact on {' &amp; '.join(exact_names)}; noise-floored within 16-bit precision elsewhere"
+                if exact_names
+                else "quantized within the noise floor"
+            )
             cap = (
-                f"<b>Codec Only (no prune):</b> Keeps 100% of timestamps and values (exact on UCI Power "
-                f"&amp; Hydraulic), at <b>{b_lo:.2f}–{b_hi:.2f} bits/sample</b>. Compare against Joint Prune "
+                f"<b>Codec Only (no prune):</b> Keeps 100% of timestamps and values ({exact_note}), "
+                f"at <b>{b_lo:.2f}–{b_hi:.2f} bits/sample</b>. Compare against Joint Prune "
                 "+ Codec to see the exact storage-vs-fidelity tradeoff."
             )
         tab_items.append((pill_label, img, cap))
@@ -525,9 +500,7 @@ def plot_waterfall(stats: list[dict[str, Any]]) -> str:
         fontsize=7.8,
         color="#666",
     )
-    ax.set_xlabel(
-        "bits per original sample (log scale — left is smaller; ratios vs 128-bit raw)"
-    )
+    ax.set_xlabel("bits per original sample (log scale — left is smaller; ratios vs 128-bit raw)")
     ax.set_title(
         "Compounding compression: raw zstd → codec only → naive prune+codec → joint sp.encode_tagged",
         loc="left",
@@ -659,6 +632,9 @@ def main() -> None:
     bps_hi = max(s["pipe_def"]["bps"] for s in ideal_stats)
     sav_lo = min(s["joint_saving_pct"] for s in ideal_stats)
     sav_hi = max(s["joint_saving_pct"] for s in ideal_stats)
+    drop_bundle_lo = 100.0 - max(s["pipe_def"]["kept_pct"] for s in ideal_stats)
+    drop_bundle_hi = 100.0 - min(s["pipe_def"]["kept_pct"] for s in ideal_stats)
+    skab = next(s for s in stats if s["key"] == "skab")
     cwru = next(s for s in stats if s["kind"] == "counter")
 
     expo_html = build_pipeline_expo()
@@ -672,7 +648,10 @@ joint pipeline: <b>pruning</b> selects the piecewise-linear vertices, sets codec
 plus a 90/10 <code>max_error</code> budget split widened up to 50/50 for the codec precision floor). Chaining them on
 multi-channel PLC and smart-meter bundles cuts storage by <b>{sav_lo:.0f}–{sav_hi:.0f}%</b> over naive uncoordinated
 chaining, down to <b>{bps_lo:.2f}–{bps_hi:.2f} bits per original 128-bit <code>(t, v)</code> sample</b>.</p>
-{code_snippet("Quickstart", '''import signewton.prune as sp, signewton.codec as sc
+{
+        code_snippet(
+            "Quickstart",
+            '''import signewton.prune as sp, signewton.codec as sc
 
 # Single GIL-detached Rust call: prune slow tags + pass high-rate tags through
 res = sp.encode_tagged({
@@ -683,7 +662,9 @@ payload = res.group.payload
 diag = res.diagnostics["temp"]       # kept_count, rmse, pruned_max_error, max_error_met
 
 # Or pipeline manually when inspecting pruned points before multi-series packing:
-# p = sp.prune(t, x, max_error=0.5); series_input = p.to_series_input()''')}"""
+# p = sp.prune(t, x, max_error=0.5); series_input = p.to_series_input()''',
+        )
+    }"""
 
     body = f"""<h2 id='expo'>1. Data expo: see the end-to-end error</h2>
 <p>Zoomed-out overviews (left) and zoomed-in reconstructions with synchronized residuals (right) across three real
@@ -708,19 +689,29 @@ keeping total end-to-end RMSE within a few percent of unquantized pruning:</p>
   <li><b>No redundant work:</b> pruned series pass <code>noise_floor_sigma=0.0</code>, avoiding codec noise re-estimation
   on irregular pruned vertices (while pass-through <code>SeriesInput</code> entries in the same tagged group can still
   enable or override <code>noise_floor_sigma</code>).</li>
-  <li><b>Hard <code>max_error=E</code> guarantees:</b> reserves <code>max(0.10·E, min(0.50·E, global_floor))</code> for the
-  codec precision floor <code>range / bits_divisor(max_quantize_bits)</code> (applying even with
-  <code>codec_tolerance_ratio=0</code> or <code>include_regular_intervals</code>), and reports exact compliance in
-  <code>res.diagnostics</code> (<code>pruned_max_error</code>, <code>max_error_met</code>,
-  <code>max_error_exceeded</code>) with a tag-named warning if <code>max_points</code>, <code>refit</code>, or a
-  precision floor above <code>0.50·E</code> pushes end-to-end error past <code>E</code>.</li>
+  <li><b>Hard <code>max_error=E</code> guarantees:</b> reserves
+  <code>max(tol_share, min(0.50·E, global_floor))</code> for the codec precision floor
+  <code>range / bits_divisor(max_quantize_bits)</code>—where <code>tol_share</code> is <code>0.10·E</code> by
+  default and drops to <code>0</code> when <code>codec_tolerance_ratio=0</code> or
+  <code>include_regular_intervals</code> is set (while the 50%-capped floor reserve
+  <code>min(0.50·E, global_floor)</code> still applies in both cases unless
+  <code>max_error_codec_fraction=0</code>)—and reports exact compliance in <code>res.diagnostics</code>
+  (<code>pruned_max_error</code>, <code>max_error_met</code>, <code>max_error_exceeded</code>) with a tag-named
+  warning if <code>max_points</code>, <code>refit</code>, or a precision floor above <code>0.50·E</code> pushes
+  end-to-end error past <code>E</code>.</li>
 </ul>
 {decomp_tbl}
+<p class='muted'><b>Note on SKAB bitrate:</b> SKAB's 7 PLC channels contain 251 clock drops on an irregular 1-Hz
+grid, so irregular-time timestamps account for roughly 3 bps of its codec-only size ({skab["codec_bps"]:.2f} bps)
+while stricter irregular-time noise gating retains {skab["pipe_def"]["kept_pct"]:.1f}% of vertices
+({skab["naive_def"]["bps"]:.2f} bps naive). Applying the joint <code>0.35 × rmse</code> tolerance saves
+{skab["joint_saving_pct"]:.1f}% down to <b>{skab["pipe_def"]["bps"]:.2f} bps</b> at virtually unchanged RMSE
+({skab["pipe_def"]["prune_rmse_pct"]:.3g}% &rarr; {skab["pipe_def"]["total_rmse_pct"]:.3g}%).</p>
 <div class='callout'>
-  <b>Counter-example — {html.escape(cwru['label'].replace(' — counter-example', ''))}:</b> High-frequency oscillatory waveforms have few straight-line
-  stretches, so default pruning still retains {cwru['pipe_def']['kept_pct']:.1f}% of points and reaches
-  {cwru['pipe_def']['bps']:.2f} bps (vs {cwru['codec_bps']:.2f} bps codec-only) while introducing
-  {cwru['pipe_def']['total_rmse_pct']:.2g}% RMSE distortion on a signal where <code>signewton.codec</code> alone is
+  <b>Counter-example — {html.escape(cwru["label"].replace(" — counter-example", ""))}:</b> High-frequency oscillatory waveforms have few straight-line
+  stretches, so default pruning still retains {cwru["pipe_def"]["kept_pct"]:.1f}% of points and reaches
+  {cwru["pipe_def"]["bps"]:.2f} bps (vs {cwru["codec_bps"]:.2f} bps codec-only) while introducing
+  {cwru["pipe_def"]["total_rmse_pct"]:.2g}% RMSE distortion on a signal where <code>signewton.codec</code> alone is
   lossless/near-exact. With <code>sp.encode_tagged</code>, pass high-frequency waveforms as raw <code>sc.SeriesInput</code>
   alongside <code>sp.PruneSeriesInput</code> slow channels in the same block group.
 </div>
@@ -743,7 +734,7 @@ keeping total end-to-end RMSE within a few percent of unquantized pruning:</p>
   <tr>
     <td class='l'><b>Slow / oversampled telemetry</b><br><span class='muted'>PLC, smart meters, SCADA, weather</span></td>
     <td class='l'><code>signewton.prune.encode_tagged</code> (<code>PruneSeriesInput</code>)</td>
-    <td class='l'>90–98% fewer points; {bps_lo:.2f}–{bps_hi:.2f} bits/orig-sample</td>
+    <td class='l'>{drop_bundle_lo:.0f}–{drop_bundle_hi:.0f}% fewer points; {bps_lo:.2f}–{bps_hi:.2f} bits/orig-sample</td>
     <td class='l'><a href='prune.html'>Prune &rarr;</a></td>
   </tr>
   <tr>
