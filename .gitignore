@@ -31,3 +31,6 @@ experimental/public_datasets/data/
 # Local git worktrees
 .worktree/
 .worktrees/
+
+# Local untracked agent review log (per worktree)
+.review-log.md
