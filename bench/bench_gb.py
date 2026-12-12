@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Garry Boyer
 """Size, worst error and throughput per signal type: ~1 GiB of float64 through the public API,
-single thread (plus optional thread scaling). Run on AC power with nothing else busy; for a
-quick look, pass --gib 0.05.
+single thread (plus optional thread scaling). Run on AC power with nothing else busy.
 
 Each signal type is one contiguous series of consecutive minutes (different seeds per minute;
 minute boundaries are block boundaries), so encode() splits it into block groups itself. Timings are
-best of --reps full passes; the index (min/max/mean) and zstd are included, data generation isn't.
-The signals on grids a writer doesn't know (_signals.HIDDEN_GRIDS: 0.05, 1/3, ADC counts of 10 V / 4095)
-follow each table's total, outside it, so the total stays comparable with earlier runs.
+best of --reps samples, where each sample batches fast calls to last at least --min-sample-s
+seconds (default 0.25 s, so 6–27 GB/s decode passes don't suffer sub-15 ms jitter). The index
+(min/max/mean) and zstd are included; data generation isn't. The signals on grids a writer doesn't
+know (_signals.HIDDEN_GRIDS: 0.05, 1/3, ADC counts of 10 V / 4095) follow each table's total,
+outside it, so the total stays comparable with earlier runs.
 
-    uv run python bench/bench_gb.py [--gib 1.0] [--reps 3] [--threads 1,4,8]
+    uv run python bench/bench_gb.py [--gib 1.0] [--reps 3] [--min-sample-s 0.25] [--threads 1,4,8]
+    uv run python bench/bench_gb.py --gib 0.05 --reps 1 --min-sample-s 0.05   # quick smoke
 """
 
 import argparse
+import math
 import platform
 import subprocess
 import time
@@ -54,12 +57,30 @@ def series(sig, minutes):
     return np.concatenate(parts)
 
 
-def best(f, reps):
-    t, out = np.inf, None
+def best(f, reps, min_sample_s=0.25):
+    t0 = time.perf_counter()
+    out = f()
+    dt = time.perf_counter() - t0
+    if min_sample_s <= 0 or dt >= min_sample_s:
+        t = dt
+        for _ in range(max(0, reps - 1)):
+            out = None
+            t0 = time.perf_counter()
+            out = f()
+            t = min(t, time.perf_counter() - t0)
+        return t, out
+    out = None
+    t0 = time.perf_counter()
+    out = f()
+    dt_warm = time.perf_counter() - t0
+    batch = max(1, math.ceil(min_sample_s / max(dt_warm, 1e-6)))
+    t = math.inf
     for _ in range(reps):
         t0 = time.perf_counter()
-        out = f()
-        t = min(t, time.perf_counter() - t0)
+        for _ in range(batch):
+            out = None
+            out = f()
+        t = min(t, (time.perf_counter() - t0) / batch)
     return t, out
 
 
@@ -77,17 +98,25 @@ def machine():
 
 
 def main():
+    t_start = time.perf_counter()
     ap = argparse.ArgumentParser()
     ap.add_argument("--gib", type=float, default=1.0)
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument(
+        "--min-sample-s",
+        type=float,
+        default=0.25,
+        help="minimum wall seconds per timed sample (0 disables batching)",
+    )
     ap.add_argument("--threads", default="1,4,8")
     a = ap.parse_args()
     minutes = max(1, round(a.gib * 2**30 / 8 / MINUTE / len(SIGNALS)))
     n_sig = minutes * MINUTE
     total_bytes = 8 * n_sig * len(SIGNALS)
+    floor_note = f" (≥{a.min_sample_s:g} s/sample)" if a.min_sample_s > 0 else ""
     print(
         f"# signewton.codec gigabyte benchmark\n\n{machine()}\n\n{len(SIGNALS)} signal types x {minutes} minutes "
-        f"= {total_bytes / 2**30:.2f} GiB of float64 ({total_bytes // 8000:,} blocks); best of {a.reps}.\n"
+        f"= {total_bytes / 2**30:.2f} GiB of float64 ({total_bytes // 8000:,} blocks); best of {a.reps}{floor_note}.\n"
     )
 
     t0 = time.perf_counter()
@@ -115,10 +144,14 @@ def main():
                     f"{total_bytes / 1e6 / td_sum:.0f} | {1e6 * te_sum / nb:.2f} | {1e6 * td_sum / nb:.2f} |"
                 )
             te, (groups, lo, hi, _) = best(
-                lambda x=x, p=p, eff=eff: encode_series(x, p, effort=eff), a.reps
+                lambda x=x, p=p, eff=eff: encode_series(x, p, effort=eff),
+                a.reps,
+                a.min_sample_s,
             )
             td, ys = best(
-                lambda groups=groups: signewton.codec.decode(groups), a.reps
+                lambda groups=groups: signewton.codec.decode(groups),
+                a.reps,
+                a.min_sample_s,
             )  # one DecodedGroup per block group, as rows are read
             err = (
                 np.abs(np.concatenate([decoded.values for decoded in ys]) - x)
@@ -157,17 +190,21 @@ def main():
                         )
                     ),
                     a.reps,
+                    a.min_sample_s,
                 )
                 td, _ = best(
                     lambda: list(
                         pool.map(lambda e: signewton.codec.decode(e), encoded.values())
                     ),
                     a.reps,
+                    a.min_sample_s,
                 )
             base = base or te
             print(
                 f"| {t} | {total_bytes / 1e6 / te:.0f} | {total_bytes / 1e6 / td:.0f} | {base / te:.1f}x |"
             )
+        print()
+    print(f"(total elapsed: {time.perf_counter() - t_start:.1f} s)")
 
 
 if __name__ == "__main__":
