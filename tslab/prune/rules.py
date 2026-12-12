@@ -74,7 +74,9 @@ def marginal_rmse(r, lam):
     return int(np.argmin(e + lam * np.arange(len(e))))
 
 
-def amortized(r, theta, noise_floor=True):
+def amortized(r, theta, noise_floor=None):
+    if noise_floor is None:
+        return r.count(error_per_point=theta)
     return r.count(error_per_point=theta, noise_floor=noise_floor)
 
 

@@ -20,11 +20,62 @@ and `exact_rmse`: the relative time-weighted RMSE of any subset, by brute force.
 import heapq
 
 import numpy as np
-from signewton.prune._guard import _worst
-from signewton.prune._rank import chord_errors
 from numba import njit
 
 from tslab.common.historian import swinging_door
+
+
+@njit(cache=True, inline="always")
+def _deviation(tau: np.ndarray, y: np.ndarray, a: int, b: int, ya: float, yb: float, j: int) -> float:
+    """Distance of point j from the line (tau[a], ya) -> (tau[b], yb)."""
+    du = tau[b] - tau[a]
+    if du <= 0.0:
+        lo, hi = min(ya, yb), max(ya, yb)
+        return float(max(0.0, y[j] - hi, lo - y[j]))
+    return float(abs(y[j] - (ya + (yb - ya) * ((tau[j] - tau[a]) / du))))
+
+
+@njit(cache=True)
+def _worst(tau: np.ndarray, y: np.ndarray, a: int, b: int) -> float:
+    """The largest deviation of an input point between kept points a and b from their chord."""
+    best = 0.0
+    for j in range(a + 1, b):
+        best = max(best, _deviation(tau, y, a, b, y[a], y[b], j))
+    return best
+
+
+@njit(cache=True, inline="always")
+def _chord_error(L: float, Suu: float, Sww: float, Suw: float, du: float, dw: float) -> float:
+    """∫(w - s u)² over a span whose chord rises dw over du; 0 for a span of no duration."""
+    if du <= 0.0:
+        return 0.0
+    s = dw / du
+    e = Sww - 2.0 * s * Suw + s * s * Suu
+    return max(0.0, e)
+
+
+@njit(cache=True)
+def chord_errors(tau: np.ndarray, y: np.ndarray, a: int, b: int, out: np.ndarray, forward: bool) -> None:
+    """out[m - a] = error of the chord a -> m for every m in (a, b] (forward), or of m -> b for every
+    m in [a, b) (backward), accumulating the moments one input segment at a time."""
+    L = Su = Sw = Suu = Sww = Suw = 0.0
+    step = 1 if forward else -1
+    anchor = a if forward else b
+    m = a + 1 if forward else b - 1
+    while a <= m <= b:
+        last = m - step
+        h = abs(tau[m] - tau[last])
+        u0 = abs(tau[last] - tau[anchor])
+        w0 = y[last] - y[anchor]
+        d = y[m] - y[last]
+        L += h
+        Su += h * u0 + h * h / 2.0
+        Sw += h * w0 + h * d / 2.0
+        Suu += h * (u0 * u0 + u0 * h + h * h / 3.0)
+        Sww += h * (w0 * w0 + w0 * d + d * d / 3.0)
+        Suw += h * (u0 * w0 + (u0 * d + w0 * h) / 2.0 + h * d / 3.0)
+        out[m - a] = _chord_error(L, Suu, Sww, Suw, abs(tau[m] - tau[anchor]), y[m] - y[anchor])
+        m += step
 
 
 def normalize(t, x):
