@@ -100,9 +100,9 @@ a single block group.</p>
     <div class='kpi-sub'>Depends on signal complexity (~2–4% on slow process tags, ~7–35% on denser public series; within 4–6% of DP optimum)</div>
   </div>
   <div class='kpi'>
-    <div class='kpi-val'>0.3–2.8 bps</div>
-    <div class='kpi-label'>Prune + multi-series codec</div>
-    <div class='kpi-sub'>Bits per original 128-bit <code>(t, v)</code> sample on multi-channel PLC and smart-meter bundles</div>
+    <div class='kpi-val'>1.08–2.39 bps</div>
+    <div class='kpi-label'>Joint prune + multi-series codec</div>
+    <div class='kpi-sub'>Bits per original 128-bit <code>(t, v)</code> sample on PLC &amp; smart-meter bundles (8–41% smaller than naive chaining)</div>
   </div>
 </div>
 <div class='snippet-box'><div class='snippet-head'>Quickstart</div><pre><code>import signewton.codec as sc, signewton.prune as sp
@@ -111,9 +111,9 @@ a single block group.</p>
 payload = sc.encode_group(values, times=times, block_len=1000).payload
 decoded = sc.decode_group(payload)                    # .values, .times
 
-# Or prune redundant points first, then pack multiple tagged series together:
-p = sp.prune(times, values)                           # linear-piecewise vertices (2-35% kept)
-bundle = sc.encode_tagged({&quot;sensor_1&quot;: sc.SeriesInput(p.values, p.times)}).payload</code></pre></div>
+# Or jointly prune + pack multiple tagged series in one pure-Rust call:
+res = sp.encode_tagged({&quot;sensor_1&quot;: sp.PruneSeriesInput(values, times, max_error=0.5)})
+bundle, diag = res.group.payload, res.diagnostics[&quot;sensor_1&quot;]</code></pre></div>
 <h2 id='explore'>Explore SigNewton</h2>
 <div class='card-grid'>
 <a class='card' href='values.html'>
@@ -139,7 +139,7 @@ bundle = sc.encode_tagged({&quot;sensor_1&quot;: sc.SeriesInput(p.values, p.time
 <a class='card' href='pipeline.html'>
   <span class='tag'>Combined pipeline</span>
   <h3>All Together</h3>
-  <p>Chaining <code>prune</code> into multi-series <code>codec</code>: error decomposition, compounding sizes, and when not to prune.</p>
+  <p>Joint <code>prune</code> + multi-series <code>codec</code> (<code>0.35·RMSE</code> tolerance, <code>max_error</code> floor reserve): error decomposition, compounding sizes, and when not to prune.</p>
 </a>
 <a class='card' href='spec.html'>
   <span class='tag'>Reference</span>
@@ -195,8 +195,8 @@ bundle = sc.encode_tagged({&quot;sensor_1&quot;: sc.SeriesInput(p.values, p.time
   </tr>
   <tr>
     <td class='l'><b>Slow / oversampled telemetry</b><br><span class='muted'>PLC, smart meters, SCADA, weather</span></td>
-    <td class='l'><code>signewton.prune</code> &rarr; <code>signewton.codec.encode_tagged</code></td>
-    <td class='l'>0.3–2.8 bits per original 128-bit <code>(t, v)</code> sample</td>
+    <td class='l'><code>signewton.prune.encode_tagged</code> (<code>PruneSeriesInput</code>)</td>
+    <td class='l'>1.08–2.39 bits per original 128-bit <code>(t, v)</code> sample (8–41% smaller than naive)</td>
     <td class='l'><a href='pipeline.html'>All Together &rarr;</a></td>
   </tr>
   <tr>
@@ -209,7 +209,7 @@ bundle = sc.encode_tagged({&quot;sensor_1&quot;: sc.SeriesInput(p.values, p.time
 
 <h2 id='docs'>Source &amp; documentation</h2>
 <ul>
-  <li><a href='https://github.com/gboyer/signewton'>GitHub repository</a> — Python package (<code>signewton</code>: <code>signewton.codec</code>, <code>signewton.prune</code>), Rust codec (<code>signewton-codec</code> / <code>signewton-rs</code>), and test suite.</li>
+  <li><a href='https://github.com/gboyer/signewton'>GitHub repository</a> — Python package (<code>signewton</code>: <code>signewton.codec</code>, <code>signewton.prune</code>), Rust cores (<code>signewton-codec</code>, <code>signewton-prune</code>, <code>signewton-rs</code>), and test suite.</li>
   <li><a href='spec.html'>Format specification</a> (<code>docs/SPEC.md</code>) — normative binary layout and design rationale.</li>
   <li><a href='https://github.com/gboyer/signewton/blob/main/docs/ENCODER.md'>Encoder design</a> (<code>docs/ENCODER.md</code>) — grid detection, noise floor, and predictor selection.</li>
   <li><a href='https://github.com/gboyer/signewton/blob/main/docs/TUNING.md'>Tuning guide</a> (<code>docs/TUNING.md</code>) — choosing <code>effort</code>, <code>noise_floor_sigma</code>, <code>time_error</code>, and grid modes.</li>
